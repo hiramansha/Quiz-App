@@ -1,26 +1,9 @@
-# Subject Spark Quiz Quest
+# Quizora — Interactive Subject Quiz Platform
 
-https://ai-quiz-app-pioa.vercel.app/    (ye main quiz app bna rahi hon is ko sahi professional sa bnao with all features,subjects etc..)
+An interactive multi-subject quiz and self-assessment web application featuring timed questions, difficulty levels, score analytics, and instant feedback.
 
-This project was built with [Lovable](https://lovable.dev).
-
-**Live app**: https://subject-spark-quiz-quest.lovable.app
-
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/f8f8bd55-a257-4439-b655-82bfa3ced8cf).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
-
-```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
-npm run dev
-```
+## Features
+- Multiple academic subjects and difficulty tiers
+- Live countdown timer per question
+- Instant score breakdown and answer review
+- Responsive light and dark interface
