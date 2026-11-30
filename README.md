@@ -2,6 +2,8 @@
 
 An interactive multi-subject quiz and self-assessment web application featuring timed questions, difficulty levels, score analytics, and instant feedback.
 
+🔗 **Live App:** https://subject-spark-quiz-quest.vercel.app
+
 ## Features
 - Multiple academic subjects and difficulty tiers
 - Live countdown timer per question
