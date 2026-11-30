@@ -77,6 +77,32 @@
 
 :root {
   --radius: 1rem;
+  --background: oklch(0.98 0.015 300);
+  --foreground: oklch(0.2 0.05 285);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.05 285);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.2 0.05 285);
+  --primary: oklch(0.55 0.22 290);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.65 0.24 350);
+  --secondary-foreground: oklch(0.99 0 0);
+  --muted: oklch(0.95 0.02 290);
+  --muted-foreground: oklch(0.5 0.04 285);
+  --accent: oklch(0.65 0.16 220);
+  --accent-foreground: oklch(0.99 0 0);
+  --destructive: oklch(0.6 0.23 25);
+  --destructive-foreground: oklch(0.98 0 0);
+  --success: oklch(0.62 0.17 150);
+  --border: oklch(0.9 0.03 290);
+  --input: oklch(0.9 0.03 290);
+  --ring: oklch(0.55 0.22 290);
+  --gradient-hero: linear-gradient(120deg, var(--primary), var(--secondary) 50%, var(--accent));
+  --shadow-glow: 0 20px 50px -20px color-mix(in oklab, var(--primary) 55%, transparent);
+}
+
+.dark {
+  color-scheme: dark;
   --background: oklch(0.16 0.04 285);
   --foreground: oklch(0.97 0.01 285);
   --card: oklch(0.21 0.05 285);
@@ -154,3 +180,12 @@ h1, h2, h3 { font-family: var(--font-display); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+@utility confetti {
+  position: fixed; top: -20px; width: 10px; height: 16px; border-radius: 3px; pointer-events: none; z-index: 50;
+  animation: fall 3.2s linear forwards;
+}
+@keyframes fall { to { transform: translateY(110vh) rotate(720deg); opacity: .2; } }
+@utility wiggle { animation: wiggle 1.2s ease-in-out infinite; }
+@keyframes wiggle { 0%,100% { transform: rotate(-8deg) scale(1); } 50% { transform: rotate(8deg) scale(1.15); } }
+html { transition: background-color .4s, color .4s; }
