@@ -5,10 +5,13 @@ import {
   Award,
   Bookmark,
   CheckCircle2,
+  Crown,
   Flame,
   History,
   Loader2,
+  Pencil,
   Search,
+  Skull,
   Sparkles,
   Timer,
   Trophy,
@@ -20,6 +23,7 @@ import { SUBJECTS, shuffle, type Difficulty } from "@/lib/questions";
 import { loadHistory, saveAttempt, type Attempt } from "@/lib/history";
 import { loadBookmarks } from "@/lib/bookmarks";
 import { generateAIQuiz } from "@/lib/ai-quiz";
+import { AVATARS, loadProfile, saveProfile, type PlayerProfile } from "@/lib/profile";
 import { SubjectIcon } from "@/components/SubjectIcon";
 
 export const Route = createFileRoute("/")({
@@ -97,8 +101,14 @@ function Index() {
   const navigate = useNavigate();
   const [history, setHistory] = useState<Attempt[]>([]);
   const [savedCount, setSavedCount] = useState(0);
+  const [profile, setProfile] = useState<PlayerProfile>({ name: "Hira", avatar: "👑", bestSurvival: 0 });
   const [searchQuery, setSearchQuery] = useState("");
   const [filterTab, setFilterTab] = useState<"all" | "progress" | "mastered">("all");
+
+  // Profile Modal state
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [editName, setEditName] = useState("Hira");
+  const [editAvatar, setEditAvatar] = useState("👑");
 
   // AI Quiz Modal state
   const [aiOpen, setAiOpen] = useState(false);
@@ -110,12 +120,34 @@ function Index() {
   useEffect(() => {
     setHistory(loadHistory());
     setSavedCount(loadBookmarks().length);
+    const loaded = loadProfile();
+    setProfile(loaded);
+    setEditName(loaded.name);
+    setEditAvatar(loaded.avatar);
   }, []);
 
   const best = history.length ? Math.max(...history.map((h) => Math.round((h.score / h.total) * 100))) : 0;
   const { xp, streak } = useMemo(() => calculateGamification(history), [history]);
   const rank = useMemo(() => getRank(xp), [xp]);
   const rankPct = Math.min(100, Math.round(((xp - rank.prev) / (rank.next - rank.prev)) * 100));
+
+  // Dynamic Leaderboard combining Player + Rivals
+  const leaderboard = useMemo(() => {
+    const rivals = [
+      { name: "Zainab K.", avatar: "🚀", xp: 1450, survival: 14, isUser: false },
+      { name: "Aryan M.", avatar: "🧠", xp: 920, survival: 11, isUser: false },
+      { name: "Sara R.", avatar: "⚡", xp: 640, survival: 8, isUser: false },
+      { name: "Hamza T.", avatar: "🦊", xp: 310, survival: 5, isUser: false },
+    ];
+    const userRow = {
+      name: `${profile.name} (You)`,
+      avatar: profile.avatar,
+      xp,
+      survival: profile.bestSurvival,
+      isUser: true,
+    };
+    return [...rivals, userRow].sort((a, b) => b.xp - a.xp);
+  }, [profile, xp]);
 
   const dailyDoneToday = useMemo(() => {
     const today = getTodayKey();
@@ -151,6 +183,18 @@ function Index() {
     });
   }, [searchQuery, filterTab, subjectBestMap]);
 
+  function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    const updated: PlayerProfile = {
+      ...profile,
+      name: editName.trim() || "Player",
+      avatar: editAvatar,
+    };
+    saveProfile(updated);
+    setProfile(updated);
+    setProfileOpen(false);
+  }
+
   function startDailyChallenge() {
     const mixed = shuffle(SUBJECTS.flatMap((s) => s.questions)).slice(0, 5);
     sessionStorage.setItem(
@@ -162,7 +206,6 @@ function Index() {
       })
     );
     if (!dailyDoneToday) {
-      // Bonus XP record when starting/completing daily challenge
       saveAttempt({
         subjectId: "daily-challenge",
         subjectName: "Daily Challenge",
@@ -213,7 +256,17 @@ function Index() {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Rank Badge */}
+          {/* Player Profile Pill */}
+          <button
+            onClick={() => setProfileOpen(true)}
+            title="Edit player profile"
+            className="flex items-center gap-2 rounded-full border border-border bg-card/70 px-3.5 py-1.5 text-xs font-semibold backdrop-blur transition hover:border-primary"
+          >
+            <span className="text-base">{profile.avatar}</span>
+            <span>{profile.name}</span>
+            <Pencil className="h-3 w-3 text-muted-foreground" />
+          </button>
+
           <div className="hidden items-center gap-1.5 rounded-full border border-purple-500/30 bg-purple-500/10 px-3.5 py-1.5 text-xs font-semibold text-purple-300 backdrop-blur sm:flex">
             <Award className="h-3.5 w-3.5" />
             <span>{rank.title}</span>
@@ -241,14 +294,14 @@ function Index() {
       {/* Hero */}
       <section className="relative mx-auto max-w-6xl px-6 pb-10 pt-8 text-center">
         <p className="rise mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm text-muted-foreground backdrop-blur">
-          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · 8 subjects · AI Custom Topics
+          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · AI Topics · Sudden Death
         </p>
         <h1 className="rise mt-6 text-5xl font-bold leading-tight tracking-tight [animation-delay:.1s] sm:text-7xl">
           Learn faster.<br />
           <span className="text-gradient">Quiz smarter.</span>
         </h1>
         <p className="rise mx-auto mt-5 max-w-xl text-lg text-muted-foreground [animation-delay:.2s]">
-          Pick a subject, generate an AI quiz on any topic, and beat the timer.
+          Pick a subject, generate an AI quiz on any topic, or test your nerves in Sudden Death.
         </p>
         <div className="rise mt-8 flex flex-wrap justify-center gap-3 [animation-delay:.3s]">
           <a
@@ -264,6 +317,14 @@ function Index() {
           >
             <Wand2 className="h-4 w-4" /> AI Topic Quiz
           </button>
+
+          <Link
+            to="/quiz/$subject"
+            params={{ subject: "sudden-death" }}
+            className="inline-flex items-center gap-2 rounded-full border border-rose-500/40 bg-rose-500/15 px-6 py-3.5 font-semibold text-rose-400 backdrop-blur transition hover:scale-105 hover:border-rose-400"
+          >
+            <Skull className="h-4 w-4" /> Sudden Death
+          </Link>
 
           {savedCount > 0 && (
             <Link
@@ -281,7 +342,7 @@ function Index() {
           {[
             ["Quizzes taken", history.length],
             ["Best score", `${best}%`],
-            ["Total XP", xp],
+            ["Survival best", `${profile.bestSurvival} Qs`],
             ["Rank", rank.title],
           ].map(([l, v]) => (
             <div key={l} className="rounded-2xl border border-border bg-card/60 p-4 backdrop-blur">
@@ -303,38 +364,75 @@ function Index() {
           </div>
         </div>
 
-        {/* Daily Challenge Banner */}
-        <div className="rise mx-auto mt-8 flex max-w-3xl flex-col items-center justify-between gap-4 rounded-3xl border border-primary/30 bg-gradient-to-r from-primary/15 via-card/80 to-secondary/15 p-5 text-left backdrop-blur sm:flex-row">
-          <div className="flex items-center gap-4">
-            <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-primary text-primary-foreground shadow-glow">
-              <Zap className="h-6 w-6" />
-            </div>
+        {/* Daily Challenge + Leaderboard Grid */}
+        <div className="rise mx-auto mt-8 grid max-w-4xl gap-5 text-left lg:grid-cols-2">
+          {/* Daily Challenge Card */}
+          <div className="flex flex-col justify-between rounded-3xl border border-primary/30 bg-gradient-to-br from-primary/15 via-card/80 to-secondary/15 p-6 backdrop-blur">
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-bold">Daily 5-Question Challenge</h3>
-                <span className="rounded-full bg-primary/20 px-2.5 py-0.5 text-xs font-bold text-primary">+100 XP</span>
+              <div className="flex items-center justify-between">
+                <div className="grid h-12 w-12 place-items-center rounded-2xl bg-primary text-primary-foreground shadow-glow">
+                  <Zap className="h-6 w-6" />
+                </div>
+                <span className="rounded-full bg-primary/20 px-3 py-1 text-xs font-bold text-primary">+100 BONUS XP</span>
               </div>
-              <p className="text-xs text-muted-foreground">
+              <h3 className="mt-4 text-xl font-bold">Daily 5-Question Challenge</h3>
+              <p className="mt-1 text-sm text-muted-foreground">
                 {dailyDoneToday
-                  ? "Completed today! Play again anytime for extra practice."
+                  ? "Completed today! Replay anytime to keep your skills sharp."
                   : "A fresh 5-question mix across all subjects. Complete it for bonus XP!"}
               </p>
             </div>
+            <button
+              onClick={startDailyChallenge}
+              className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-primary py-3 text-sm font-bold text-primary-foreground transition hover:scale-[1.02]"
+            >
+              {dailyDoneToday ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4" /> Replay Daily Challenge
+                </>
+              ) : (
+                <>
+                  Play Daily Challenge <ArrowRight className="h-4 w-4" />
+                </>
+              )}
+            </button>
           </div>
-          <button
-            onClick={startDailyChallenge}
-            className="inline-flex shrink-0 items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-xs font-bold text-primary-foreground transition hover:scale-105"
-          >
-            {dailyDoneToday ? (
-              <>
-                <CheckCircle2 className="h-4 w-4" /> Replay Challenge
-              </>
-            ) : (
-              <>
-                Play Daily <ArrowRight className="h-4 w-4" />
-              </>
-            )}
-          </button>
+
+          {/* Leaderboard Card */}
+          <div className="rounded-3xl border border-border bg-card/75 p-6 backdrop-blur">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold">
+                <Crown className="h-5 w-5 text-amber-400" />
+                <span>Top Players Leaderboard</span>
+              </div>
+              <button
+                onClick={() => setProfileOpen(true)}
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                Edit Profile
+              </button>
+            </div>
+            <div className="space-y-2">
+              {leaderboard.slice(0, 5).map((player, index) => (
+                <div
+                  key={player.name}
+                  className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs ${
+                    player.isUser ? "border border-primary/40 bg-primary/15 font-bold" : "bg-muted/40"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-4 font-display font-bold text-muted-foreground">#{index + 1}</span>
+                    <span className="text-base">{player.avatar}</span>
+                    <span>{player.name}</span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-rose-400">💀 {player.survival}</span>
+                    <span className="font-semibold text-primary">{player.xp} XP</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 
@@ -424,6 +522,56 @@ function Index() {
           })}
         </div>
       </section>
+
+      {/* Player Profile Modal */}
+      {profileOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="pop w-full max-w-sm rounded-3xl border border-border bg-card p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-xl font-bold">Player Profile</h3>
+              <button onClick={() => setProfileOpen(false)} className="rounded-full p-1 text-muted-foreground hover:text-foreground">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveProfile} className="mt-4 space-y-4">
+              <div>
+                <label className="text-xs font-semibold uppercase text-muted-foreground">Display Name</label>
+                <input
+                  type="text"
+                  maxLength={20}
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-primary"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold uppercase text-muted-foreground">Choose Avatar</label>
+                <div className="mt-2 grid grid-cols-4 gap-2">
+                  {AVATARS.map((av) => (
+                    <button
+                      type="button"
+                      key={av}
+                      onClick={() => setEditAvatar(av)}
+                      className={`grid h-12 place-items-center rounded-2xl border text-2xl transition ${
+                        editAvatar === av ? "scale-105 border-primary bg-primary/15" : "border-border bg-background"
+                      }`}
+                    >
+                      {av}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="w-full rounded-full bg-primary py-3 font-semibold text-primary-foreground shadow-glow transition hover:scale-[1.02]"
+              >
+                Save Profile
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* AI Custom Quiz Modal */}
       {aiOpen && (
