@@ -11,6 +11,7 @@ import {
   Crown,
   Flame,
   Sparkles,
+  Swords,
   Target,
   Trash2,
   TrendingDown,
@@ -46,30 +47,34 @@ function HistoryPage() {
     setBookmarks(loadBookmarks());
   }, []);
 
-  // Summary Stats
+  // Separate 1v1 Battles from Solo Quizzes
+  const battleItems = useMemo(() => items.filter((a) => a.subjectId === "battle-1v1"), [items]);
+  const soloItems = useMemo(() => items.filter((a) => a.subjectId !== "battle-1v1"), [items]);
+
+  // Summary Stats (based on solo quizzes)
   const stats = useMemo(() => {
-    if (!items.length) {
+    if (!soloItems.length) {
       return { avg: 0, perfectCount: 0, uniqueSubjects: 0, fastPerfect: false, hardWin: false };
     }
-    const totalPct = items.reduce((sum, a) => sum + Math.round((a.score / a.total) * 100), 0);
-    const perfectCount = items.filter((a) => a.score === a.total && a.total > 0).length;
-    const uniqueSubjects = new Set(items.map((a) => a.subjectId)).size;
-    const fastPerfect = items.some((a) => a.score === a.total && a.seconds <= 45);
-    const hardWin = items.some((a) => a.difficulty.toLowerCase() === "hard" && a.score / a.total >= 0.8);
+    const totalPct = soloItems.reduce((sum, a) => sum + Math.round((a.score / a.total) * 100), 0);
+    const perfectCount = soloItems.filter((a) => a.score === a.total && a.total > 0).length;
+    const uniqueSubjects = new Set(soloItems.map((a) => a.subjectId)).size;
+    const fastPerfect = soloItems.some((a) => a.score === a.total && a.seconds <= 45);
+    const hardWin = soloItems.some((a) => a.difficulty.toLowerCase() === "hard" && a.score / a.total >= 0.8);
 
     return {
-      avg: Math.round(totalPct / items.length),
+      avg: Math.round(totalPct / soloItems.length),
       perfectCount,
       uniqueSubjects,
       fastPerfect,
       hardWin,
     };
-  }, [items]);
+  }, [soloItems]);
 
-  // Subject-wise Performance Chart Data
+  // Subject-wise Performance Chart Data (excludes daily-challenge and 1v1 battles)
   const chartData = useMemo(() => {
     const grouped: Record<string, { id: string; name: string; totalPct: number; count: number }> = {};
-    for (const a of items) {
+    for (const a of soloItems) {
       if (a.subjectId === "daily-challenge") continue;
       const pct = Math.round((a.score / a.total) * 100);
       if (!grouped[a.subjectId]) {
@@ -87,7 +92,7 @@ function HistoryPage() {
         attempts: g.count,
       }))
       .sort((a, b) => b.avg - a.avg);
-  }, [items]);
+  }, [soloItems]);
 
   // Weakest Subject Recommendation
   const weakestSubject = useMemo(() => {
@@ -103,7 +108,7 @@ function HistoryPage() {
       title: "First Quiz",
       desc: "Complete your very first quiz",
       icon: Sparkles,
-      unlocked: items.length >= 1,
+      unlocked: soloItems.length >= 1,
     },
     {
       id: "perfectionist",
@@ -124,7 +129,7 @@ function HistoryPage() {
       title: "Quiz Enthusiast",
       desc: "Complete 10 or more quizzes",
       icon: Flame,
-      unlocked: items.length >= 10,
+      unlocked: soloItems.length >= 10,
     },
     {
       id: "speed-demon",
@@ -144,17 +149,17 @@ function HistoryPage() {
 
   const unlockedCount = badges.filter((b) => b.unlocked).length;
 
-  // Unique played subjects for filter pills
+  // Unique played solo subjects for filter pills
   const playedSubjects = useMemo(() => {
     const map = new Map<string, string>();
-    items.forEach((a) => map.set(a.subjectId, a.subjectName));
+    soloItems.forEach((a) => map.set(a.subjectId, a.subjectName));
     return Array.from(map.entries());
-  }, [items]);
+  }, [soloItems]);
 
-  const filteredItems = useMemo(() => {
-    if (subjectFilter === "all") return items;
-    return items.filter((a) => a.subjectId === subjectFilter);
-  }, [items, subjectFilter]);
+  const filteredSoloItems = useMemo(() => {
+    if (subjectFilter === "all") return soloItems;
+    return soloItems.filter((a) => a.subjectId === subjectFilter);
+  }, [soloItems, subjectFilter]);
 
   function handleRemoveBookmark(b: BookmarkedQuestion) {
     toggleBookmark(b);
@@ -207,16 +212,16 @@ function HistoryPage() {
             {/* Overview Stats */}
             <div className="rise mt-8 grid grid-cols-2 gap-4 sm:grid-cols-4">
               <div className="rounded-2xl border border-border bg-card/70 p-4 backdrop-blur">
-                <div className="font-display text-2xl font-bold text-primary">{items.length}</div>
-                <div className="text-xs text-muted-foreground">Total Quizzes</div>
+                <div className="font-display text-2xl font-bold text-primary">{soloItems.length}</div>
+                <div className="text-xs text-muted-foreground">Solo Quizzes</div>
               </div>
               <div className="rounded-2xl border border-border bg-card/70 p-4 backdrop-blur">
                 <div className="font-display text-2xl font-bold text-success">{stats.avg}%</div>
                 <div className="text-xs text-muted-foreground">Average Score</div>
               </div>
               <div className="rounded-2xl border border-border bg-card/70 p-4 backdrop-blur">
-                <div className="font-display text-2xl font-bold text-amber-400">{stats.perfectCount}</div>
-                <div className="text-xs text-muted-foreground">100% Scores</div>
+                <div className="font-display text-2xl font-bold text-cyan-400">{battleItems.length}</div>
+                <div className="text-xs text-muted-foreground">1v1 Battles</div>
               </div>
               <div className="rounded-2xl border border-border bg-card/70 p-4 backdrop-blur">
                 <div className="font-display text-2xl font-bold text-secondary">
@@ -252,7 +257,7 @@ function HistoryPage() {
               </div>
             )}
 
-            {/* Subject Performance Bar Chart */}
+            {/* Subject Performance Bar Chart (Clean — Solo Subjects Only) */}
             {chartData.length > 0 && (
               <section className="rise mt-10 rounded-3xl border border-border bg-card/70 p-6 backdrop-blur">
                 <div className="mb-4 flex items-center gap-2">
@@ -284,6 +289,46 @@ function HistoryPage() {
                       </Bar>
                     </BarChart>
                   </ResponsiveContainer>
+                </div>
+              </section>
+            )}
+
+            {/* Dedicated 1v1 Battle Match Records Section */}
+            {battleItems.length > 0 && (
+              <section className="rise mt-10">
+                <div className="mb-4 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Swords className="h-5 w-5 text-cyan-400" />
+                    <h2 className="text-xl font-bold">1v1 Battle Records ({battleItems.length})</h2>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {battleItems.map((b, i) => {
+                    const cleanTitle = b.subjectName.replace(/^⚔️\s*/, "");
+                    return (
+                      <div
+                        key={`${b.date}-${i}`}
+                        className="flex items-center justify-between gap-3 rounded-2xl border border-cyan-400/30 bg-cyan-400/5 p-4 backdrop-blur"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-bold text-foreground">{cleanTitle}</div>
+                          <div className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
+                            <span>{new Date(b.date).toLocaleDateString()}</span>
+                            <span className="flex items-center gap-1">
+                              <Clock className="h-3 w-3" /> {b.seconds}s total
+                            </span>
+                          </div>
+                        </div>
+                        <div className="shrink-0 rounded-xl bg-cyan-400/15 px-3 py-1.5 text-center">
+                          <div className="font-display text-sm font-bold text-cyan-400">
+                            {b.score}/{b.total}
+                          </div>
+                          <div className="text-[10px] uppercase text-muted-foreground">Top Score</div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -370,74 +415,76 @@ function HistoryPage() {
               </div>
             </section>
 
-            {/* Recent Attempts with Subject Filter */}
-            <section className="mt-10">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-xl font-bold">Recent Attempts</h2>
+            {/* Recent Solo Attempts with Subject Filter */}
+            {soloItems.length > 0 && (
+              <section className="mt-10">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-xl font-bold">Recent Solo Attempts</h2>
 
-                {playedSubjects.length > 1 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      onClick={() => setSubjectFilter("all")}
-                      className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                        subjectFilter === "all"
-                          ? "bg-primary text-primary-foreground"
-                          : "border border-border bg-card/60 text-muted-foreground hover:border-primary"
-                      }`}
-                    >
-                      All
-                    </button>
-                    {playedSubjects.map(([subId, subName]) => (
+                  {playedSubjects.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5">
                       <button
-                        key={subId}
-                        onClick={() => setSubjectFilter(subId)}
+                        onClick={() => setSubjectFilter("all")}
                         className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                          subjectFilter === subId
+                          subjectFilter === "all"
                             ? "bg-primary text-primary-foreground"
                             : "border border-border bg-card/60 text-muted-foreground hover:border-primary"
                         }`}
                       >
-                        {subName}
+                        All
                       </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      {playedSubjects.map(([subId, subName]) => (
+                        <button
+                          key={subId}
+                          onClick={() => setSubjectFilter(subId)}
+                          className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                            subjectFilter === subId
+                              ? "bg-primary text-primary-foreground"
+                              : "border border-border bg-card/60 text-muted-foreground hover:border-primary"
+                          }`}
+                        >
+                          {subName}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
-              <ul className="space-y-3">
-                {filteredItems.map((a, i) => {
-                  const pct = Math.round((a.score / a.total) * 100);
-                  return (
-                    <li
-                      key={`${a.date}-${i}`}
-                      className="rise grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-2xl border border-border bg-card/80 p-4 backdrop-blur"
-                      style={{ animationDelay: `${i * 0.04}s` }}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 truncate font-semibold">
-                          <span>{a.subjectName}</span>
-                          <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
-                            {a.difficulty}
-                          </span>
+                <ul className="space-y-3">
+                  {filteredSoloItems.map((a, i) => {
+                    const pct = Math.round((a.score / a.total) * 100);
+                    return (
+                      <li
+                        key={`${a.date}-${i}`}
+                        className="rise grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-2xl border border-border bg-card/80 p-4 backdrop-blur"
+                        style={{ animationDelay: `${i * 0.04}s` }}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 truncate font-semibold">
+                            <span>{a.subjectName}</span>
+                            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
+                              {a.difficulty}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
+                            <span>{new Date(a.date).toLocaleString()}</span>
+                            <span className="flex items-center gap-1">
+                              <Clock className="h-3 w-3" /> {a.seconds}s
+                            </span>
+                            <span>
+                              {a.score}/{a.total} correct
+                            </span>
+                          </div>
                         </div>
-                        <div className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
-                          <span>{new Date(a.date).toLocaleString()}</span>
-                          <span className="flex items-center gap-1">
-                            <Clock className="h-3 w-3" /> {a.seconds}s
-                          </span>
-                          <span>
-                            {a.score}/{a.total} correct
-                          </span>
+                        <div className={`font-display text-2xl font-bold ${pct >= 60 ? "text-success" : "text-secondary"}`}>
+                          {pct}%
                         </div>
-                      </div>
-                      <div className={`font-display text-2xl font-bold ${pct >= 60 ? "text-success" : "text-secondary"}`}>
-                        {pct}%
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
           </>
         )}
       </div>
