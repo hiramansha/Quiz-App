@@ -346,7 +346,7 @@ function Index() {
             ["Rank", rank.title],
           ].map(([l, v]) => (
             <div key={l} className="rounded-2xl border border-border bg-card/60 p-4 backdrop-blur">
-              <div className="font-display text-2xl font-bold text-primary sm:text-3xl">{v}</div>
+             <div className="truncate font-display text-xl font-bold text-primary sm:text-2xl">{v}</div>
               <div className="text-xs text-muted-foreground">{l}</div>
             </div>
           ))}
