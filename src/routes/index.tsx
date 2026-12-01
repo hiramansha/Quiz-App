@@ -13,6 +13,7 @@ import {
   Search,
   Skull,
   Sparkles,
+  Swords,
   Timer,
   Trophy,
   Wand2,
@@ -110,6 +111,12 @@ function Index() {
   const [editName, setEditName] = useState("Hira");
   const [editAvatar, setEditAvatar] = useState("👑");
 
+  // 1v1 Battle Modal state
+  const [battleOpen, setBattleOpen] = useState(false);
+  const [p1Name, setP1Name] = useState("Hira");
+  const [p2Name, setP2Name] = useState("Friend");
+  const [battleSubject, setBattleSubject] = useState("all");
+
   // AI Quiz Modal state
   const [aiOpen, setAiOpen] = useState(false);
   const [aiTopic, setAiTopic] = useState("");
@@ -124,6 +131,7 @@ function Index() {
     setProfile(loaded);
     setEditName(loaded.name);
     setEditAvatar(loaded.avatar);
+    setP1Name(loaded.name);
   }, []);
 
   const best = history.length ? Math.max(...history.map((h) => Math.round((h.score / h.total) * 100))) : 0;
@@ -131,7 +139,6 @@ function Index() {
   const rank = useMemo(() => getRank(xp), [xp]);
   const rankPct = Math.min(100, Math.round(((xp - rank.prev) / (rank.next - rank.prev)) * 100));
 
-  // Dynamic Leaderboard combining Player + Rivals
   const leaderboard = useMemo(() => {
     const rivals = [
       { name: "Zainab K.", avatar: "🚀", xp: 1450, survival: 14, isUser: false },
@@ -192,7 +199,22 @@ function Index() {
     };
     saveProfile(updated);
     setProfile(updated);
+    setP1Name(updated.name);
     setProfileOpen(false);
+  }
+
+  function handleStartBattle(e: React.FormEvent) {
+    e.preventDefault();
+    sessionStorage.setItem(
+      "quizora_battle_setup",
+      JSON.stringify({
+        p1: p1Name.trim() || "Player 1",
+        p2: p2Name.trim() || "Player 2",
+        subjectId: battleSubject,
+      })
+    );
+    setBattleOpen(false);
+    navigate({ to: "/quiz/$subject", params: { subject: "battle-1v1" } });
   }
 
   function startDailyChallenge() {
@@ -256,7 +278,6 @@ function Index() {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Player Profile Pill */}
           <button
             onClick={() => setProfileOpen(true)}
             title="Edit player profile"
@@ -294,34 +315,41 @@ function Index() {
       {/* Hero */}
       <section className="relative mx-auto max-w-6xl px-6 pb-10 pt-8 text-center">
         <p className="rise mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm text-muted-foreground backdrop-blur">
-          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · AI Topics · Sudden Death
+          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · AI Topics · 1v1 Battle · Sudden Death
         </p>
         <h1 className="rise mt-6 text-5xl font-bold leading-tight tracking-tight [animation-delay:.1s] sm:text-7xl">
           Learn faster.<br />
           <span className="text-gradient">Quiz smarter.</span>
         </h1>
         <p className="rise mx-auto mt-5 max-w-xl text-lg text-muted-foreground [animation-delay:.2s]">
-          Pick a subject, generate an AI quiz on any topic, or test your nerves in Sudden Death.
+          Pick a subject, challenge a friend in 1v1 Pass &amp; Play, or test your nerves in Sudden Death.
         </p>
         <div className="rise mt-8 flex flex-wrap justify-center gap-3 [animation-delay:.3s]">
           <a
             href="#subjects"
-            className="inline-flex items-center gap-2 rounded-full bg-primary px-7 py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:scale-105"
+            className="inline-flex items-center gap-2 rounded-full bg-primary px-6 py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:scale-105"
           >
             Start a quiz <ArrowRight className="h-4 w-4" />
           </a>
 
           <button
             onClick={() => setAiOpen(true)}
-            className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-card/80 px-6 py-3.5 font-semibold text-primary backdrop-blur transition hover:scale-105 hover:border-primary"
+            className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-card/80 px-5 py-3.5 font-semibold text-primary backdrop-blur transition hover:scale-105 hover:border-primary"
           >
-            <Wand2 className="h-4 w-4" /> AI Topic Quiz
+            <Wand2 className="h-4 w-4" /> AI Topic
+          </button>
+
+          <button
+            onClick={() => setBattleOpen(true)}
+            className="inline-flex items-center gap-2 rounded-full border border-cyan-400/40 bg-cyan-400/15 px-5 py-3.5 font-semibold text-cyan-400 backdrop-blur transition hover:scale-105 hover:border-cyan-400"
+          >
+            <Swords className="h-4 w-4" /> 1v1 Battle
           </button>
 
           <Link
             to="/quiz/$subject"
             params={{ subject: "sudden-death" }}
-            className="inline-flex items-center gap-2 rounded-full border border-rose-500/40 bg-rose-500/15 px-6 py-3.5 font-semibold text-rose-400 backdrop-blur transition hover:scale-105 hover:border-rose-400"
+            className="inline-flex items-center gap-2 rounded-full border border-rose-500/40 bg-rose-500/15 px-5 py-3.5 font-semibold text-rose-400 backdrop-blur transition hover:scale-105 hover:border-rose-400"
           >
             <Skull className="h-4 w-4" /> Sudden Death
           </Link>
@@ -330,7 +358,7 @@ function Index() {
             <Link
               to="/quiz/$subject"
               params={{ subject: "saved" }}
-              className="inline-flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-400/10 px-6 py-3.5 font-semibold text-amber-400 backdrop-blur transition hover:scale-105"
+              className="inline-flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-400/10 px-5 py-3.5 font-semibold text-amber-400 backdrop-blur transition hover:scale-105"
             >
               <Bookmark className="h-4 w-4 fill-amber-400" /> Saved ({savedCount})
             </Link>
@@ -346,7 +374,7 @@ function Index() {
             ["Rank", rank.title],
           ].map(([l, v]) => (
             <div key={l} className="rounded-2xl border border-border bg-card/60 p-4 backdrop-blur">
-             <div className="font-display text-lg font-bold text-primary sm:text-xl">{v}</div>
+              <div className="font-display text-lg font-bold text-primary sm:text-xl">{v}</div>
               <div className="text-xs text-muted-foreground">{l}</div>
             </div>
           ))}
@@ -366,7 +394,6 @@ function Index() {
 
         {/* Daily Challenge + Leaderboard Grid */}
         <div className="rise mx-auto mt-8 grid max-w-4xl gap-5 text-left lg:grid-cols-2">
-          {/* Daily Challenge Card */}
           <div className="flex flex-col justify-between rounded-3xl border border-primary/30 bg-gradient-to-br from-primary/15 via-card/80 to-secondary/15 p-6 backdrop-blur">
             <div>
               <div className="flex items-center justify-between">
@@ -398,17 +425,13 @@ function Index() {
             </button>
           </div>
 
-          {/* Leaderboard Card */}
           <div className="rounded-3xl border border-border bg-card/75 p-6 backdrop-blur">
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2 font-bold">
                 <Crown className="h-5 w-5 text-amber-400" />
                 <span>Top Players Leaderboard</span>
               </div>
-              <button
-                onClick={() => setProfileOpen(true)}
-                className="text-xs font-medium text-primary hover:underline"
-              >
+              <button onClick={() => setProfileOpen(true)} className="text-xs font-medium text-primary hover:underline">
                 Edit Profile
               </button>
             </div>
@@ -523,6 +546,74 @@ function Index() {
         </div>
       </section>
 
+      {/* 1v1 Battle Setup Modal */}
+      {battleOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="pop w-full max-w-md rounded-3xl border border-cyan-400/40 bg-card p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-display text-xl font-bold text-cyan-400">
+                <Swords className="h-5 w-5" /> 1v1 Pass &amp; Play
+              </div>
+              <button onClick={() => setBattleOpen(false)} className="rounded-full p-1 text-muted-foreground hover:text-foreground">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Two players take turns answering the same 6 questions on this device!
+            </p>
+            <form onSubmit={handleStartBattle} className="mt-4 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold uppercase text-muted-foreground">Player 1</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={16}
+                    value={p1Name}
+                    onChange={(e) => setP1Name(e.target.value)}
+                    className="mt-1.5 w-full rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold uppercase text-muted-foreground">Player 2</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={16}
+                    value={p2Name}
+                    onChange={(e) => setP2Name(e.target.value)}
+                    className="mt-1.5 w-full rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-cyan-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold uppercase text-muted-foreground">Category</label>
+                <select
+                  value={battleSubject}
+                  onChange={(e) => setBattleSubject(e.target.value)}
+                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-cyan-400"
+                >
+                  <option value="all">All Subjects (Mixed)</option>
+                  {SUBJECTS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full rounded-full bg-cyan-400 py-3.5 font-bold text-black transition hover:scale-[1.02]"
+              >
+                Start 1v1 Battle
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Player Profile Modal */}
       {profileOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
@@ -633,7 +724,7 @@ function Index() {
                   </>
                 ) : (
                   <>
-                    <Sparkles className="h-4 w-4" /> Generate & Start Quiz
+                    <Sparkles className="h-4 w-4" /> Generate &amp; Start Quiz
                   </>
                 )}
               </button>
