@@ -2,7 +2,10 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   Award,
+  BarChart3,
+  Bookmark,
   CheckCircle2,
   Clock,
   Crown,
@@ -10,19 +13,22 @@ import {
   Sparkles,
   Target,
   Trash2,
+  TrendingDown,
   Trophy,
   Zap,
 } from "lucide-react";
+import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { clearHistory, loadHistory, type Attempt } from "@/lib/history";
+import { loadBookmarks, toggleBookmark, type BookmarkedQuestion } from "@/lib/bookmarks";
 import { SUBJECTS } from "@/lib/questions";
 
 export const Route = createFileRoute("/history")({
   head: () => ({
     meta: [
       { title: "Your quiz history — Quizora" },
-      { name: "description", content: "See your past quiz scores, badges, and progress." },
+      { name: "description", content: "See your past quiz scores, badges, charts, and saved questions." },
       { property: "og:title", content: "Your quiz history — Quizora" },
-      { property: "og:description", content: "See your past quiz scores, badges, and progress." },
+      { property: "og:description", content: "See your past quiz scores, badges, charts, and saved questions." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -32,9 +38,13 @@ export const Route = createFileRoute("/history")({
 
 function HistoryPage() {
   const [items, setItems] = useState<Attempt[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookmarkedQuestion[]>([]);
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
 
-  useEffect(() => setItems(loadHistory()), []);
+  useEffect(() => {
+    setItems(loadHistory());
+    setBookmarks(loadBookmarks());
+  }, []);
 
   // Summary Stats
   const stats = useMemo(() => {
@@ -55,6 +65,36 @@ function HistoryPage() {
       hardWin,
     };
   }, [items]);
+
+  // Subject-wise Performance Chart Data
+  const chartData = useMemo(() => {
+    const grouped: Record<string, { id: string; name: string; totalPct: number; count: number }> = {};
+    for (const a of items) {
+      if (a.subjectId === "daily-challenge") continue;
+      const pct = Math.round((a.score / a.total) * 100);
+      if (!grouped[a.subjectId]) {
+        grouped[a.subjectId] = { id: a.subjectId, name: a.subjectName, totalPct: 0, count: 0 };
+      }
+      grouped[a.subjectId]!.totalPct += pct;
+      grouped[a.subjectId]!.count += 1;
+    }
+    return Object.values(grouped)
+      .map((g) => ({
+        id: g.id,
+        name: g.name.length > 12 ? `${g.name.slice(0, 11)}…` : g.name,
+        fullName: g.name,
+        avg: Math.round(g.totalPct / g.count),
+        attempts: g.count,
+      }))
+      .sort((a, b) => b.avg - a.avg);
+  }, [items]);
+
+  // Weakest Subject Recommendation
+  const weakestSubject = useMemo(() => {
+    const valid = chartData.filter((c) => SUBJECTS.some((s) => s.id === c.id) && c.avg < 85);
+    if (!valid.length) return null;
+    return valid[valid.length - 1]!;
+  }, [chartData]);
 
   // Unlockable Achievements / Badges
   const badges = [
@@ -115,6 +155,11 @@ function HistoryPage() {
     if (subjectFilter === "all") return items;
     return items.filter((a) => a.subjectId === subjectFilter);
   }, [items, subjectFilter]);
+
+  function handleRemoveBookmark(b: BookmarkedQuestion) {
+    toggleBookmark(b);
+    setBookmarks(loadBookmarks());
+  }
 
   return (
     <div className="relative min-h-screen overflow-hidden">
@@ -180,6 +225,111 @@ function HistoryPage() {
                 <div className="text-xs text-muted-foreground">Badges Unlocked</div>
               </div>
             </div>
+
+            {/* Smart Focus Recommendation Banner */}
+            {weakestSubject && (
+              <div className="rise mt-6 flex flex-col items-center justify-between gap-4 rounded-3xl border border-amber-500/30 bg-amber-500/10 p-5 sm:flex-row">
+                <div className="flex items-center gap-3.5">
+                  <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-amber-400/20 text-amber-300">
+                    <TrendingDown className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-amber-300">
+                      Focus Area: {weakestSubject.fullName} ({weakestSubject.avg}% avg)
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Boost your weakest subject to push your overall average even higher!
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  to="/quiz/$subject"
+                  params={{ subject: weakestSubject.id }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-400 px-4 py-2 text-xs font-bold text-black transition hover:opacity-90"
+                >
+                  Practice Now <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+            )}
+
+            {/* Subject Performance Bar Chart */}
+            {chartData.length > 0 && (
+              <section className="rise mt-10 rounded-3xl border border-border bg-card/70 p-6 backdrop-blur">
+                <div className="mb-4 flex items-center gap-2">
+                  <BarChart3 className="h-5 w-5 text-primary" />
+                  <h2 className="text-xl font-bold">Subject Accuracy</h2>
+                </div>
+                <div className="h-60 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                      <XAxis dataKey="name" stroke="#888888" fontSize={12} tickLine={false} axisLine={false} />
+                      <YAxis domain={[0, 100]} stroke="#888888" fontSize={12} tickLine={false} axisLine={false} />
+                      <Tooltip
+                        cursor={{ fill: "rgba(255,255,255,0.05)" }}
+                        contentStyle={{
+                          backgroundColor: "#14141f",
+                          borderColor: "#2a2a3d",
+                          borderRadius: "12px",
+                          fontSize: "12px",
+                        }}
+                        formatter={(value) => [`${value}% Avg`, "Accuracy"]}
+                      />
+                      <Bar dataKey="avg" radius={[8, 8, 0, 0]}>
+                        {chartData.map((entry, index) => (
+                          <Cell
+                            key={`cell-${index}`}
+                            fill={entry.avg >= 80 ? "#c4f042" : entry.avg >= 60 ? "#22d3ee" : "#f472b6"}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </section>
+            )}
+
+            {/* Saved / Bookmarked Questions Section */}
+            {bookmarks.length > 0 && (
+              <section className="rise mt-10">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Bookmark className="h-5 w-5 fill-amber-400 text-amber-400" />
+                    <h2 className="text-xl font-bold">Saved Questions ({bookmarks.length})</h2>
+                  </div>
+                  <Link
+                    to="/quiz/$subject"
+                    params={{ subject: "saved" }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 px-4 py-1.5 text-xs font-semibold text-amber-400 transition hover:bg-amber-400/25"
+                  >
+                    Practice All Saved <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+
+                <div className="space-y-3">
+                  {bookmarks.map((b, i) => (
+                    <div
+                      key={`${b.q}-${i}`}
+                      className="flex items-start justify-between gap-4 rounded-2xl border border-amber-400/25 bg-card/80 p-4 backdrop-blur"
+                    >
+                      <div className="min-w-0">
+                        <span className="rounded-full bg-amber-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-400">
+                          {b.subjectName}
+                        </span>
+                        <p className="mt-2 text-sm font-semibold">{b.q}</p>
+                        <p className="mt-1 text-xs text-success">Answer: {b.options[b.answer]}</p>
+                      </div>
+                      <button
+                        onClick={() => handleRemoveBookmark(b)}
+                        title="Remove bookmark"
+                        className="rounded-full p-2 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* Achievements / Badges Grid */}
             <section className="rise mt-10">
