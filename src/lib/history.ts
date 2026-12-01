@@ -21,6 +21,16 @@ export function saveAttempt(a: Attempt) {
   const all = [a, ...loadHistory()].slice(0, 50);
   localStorage.setItem(KEY, JSON.stringify(all));
 }
+export function deleteAttempt(date: number) {
+  const updated = loadHistory().filter((item) => item.date !== date);
+  localStorage.setItem(KEY, JSON.stringify(updated));
+  return updated;
+}
+export function updateAttempt(date: number, updates: Partial<Attempt>) {
+  const updated = loadHistory().map((item) => (item.date === date ? { ...item, ...updates } : item));
+  localStorage.setItem(KEY, JSON.stringify(updated));
+  return updated;
+}
 export function clearHistory() {
   localStorage.removeItem(KEY);
 }
