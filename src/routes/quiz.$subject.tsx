@@ -2,6 +2,7 @@ import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Bookmark,
   Check,
   Clock,
   RotateCcw,
@@ -14,22 +15,22 @@ import {
 } from "lucide-react";
 import { DIFFICULTY, getSubject, shuffle, type Difficulty, type Question } from "@/lib/questions";
 import { grade, saveAttempt } from "@/lib/history";
+import { isBookmarked, loadBookmarks, toggleBookmark } from "@/lib/bookmarks";
 import { SubjectIcon } from "@/components/SubjectIcon";
 
 export const Route = createFileRoute("/quiz/$subject")({
   loader: ({ params }) => {
+    if (params.subject === "ai-custom" || params.subject === "saved") {
+      return { id: params.subject, name: params.subject === "ai-custom" ? "AI Custom Quiz" : "Saved Questions" };
+    }
     const s = getSubject(params.subject);
     if (!s) throw notFound();
     return { id: s.id, name: s.name };
   },
   head: ({ loaderData }) => ({
     meta: [
-      { title: loaderData ? `${loaderData.name} Quiz — Quizora` : "Quiz — Quizora" },
+      { title: loaderData ? `${loaderData.name} — Quizora` : "Quiz — Quizora" },
       { name: "description", content: `Test your ${loaderData?.name ?? ""} knowledge against the clock.` },
-      { property: "og:title", content: `${loaderData?.name ?? "Quiz"} — Quizora` },
-      { property: "og:description", content: "Timed quiz with instant explanations." },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
   notFoundComponent: () => (
@@ -45,11 +46,11 @@ export const Route = createFileRoute("/quiz/$subject")({
 
 type Phase = "setup" | "play" | "done";
 
-// Zero-dependency Web Audio API sound effects
 function playTone(type: "correct" | "wrong" | "win", muted: boolean) {
   if (muted || typeof window === "undefined") return;
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx();
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -59,8 +60,8 @@ function playTone(type: "correct" | "wrong" | "win", muted: boolean) {
     const now = ctx.currentTime;
     if (type === "correct") {
       osc.type = "sine";
-      osc.frequency.setValueAtTime(523.25, now); // C5
-      osc.frequency.setValueAtTime(659.25, now + 0.09); // E5
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.setValueAtTime(659.25, now + 0.09);
       gain.gain.setValueAtTime(0.12, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
       osc.start(now);
@@ -85,13 +86,17 @@ function playTone(type: "correct" | "wrong" | "win", muted: boolean) {
       osc.stop(now + 0.55);
     }
   } catch {
-    // Ignore audio errors if blocked by browser autoplay policy
+    // Ignore autoplay restrictions
   }
 }
 
 function QuizPage() {
   const { subject: id } = Route.useParams();
-  const subject = getSubject(id)!;
+  const isAI = id === "ai-custom";
+  const isSaved = id === "saved";
+  const baseSubject = !isAI && !isSaved ? getSubject(id)! : null;
+
+  const [customTitle, setCustomTitle] = useState(isAI ? "AI Custom Quiz" : isSaved ? "Saved Questions" : baseSubject?.name ?? "");
   const [phase, setPhase] = useState<Phase>("setup");
   const [level, setLevel] = useState<Difficulty>("medium");
   const [qs, setQs] = useState<Question[]>([]);
@@ -102,19 +107,67 @@ function QuizPage() {
   const startRef = useRef(0);
   const [elapsed, setElapsed] = useState(0);
 
-  // New interactive states
   const [muted, setMuted] = useState(false);
   const [lifelineUsed, setLifelineUsed] = useState(false);
   const [hiddenOptions, setHiddenOptions] = useState<number[]>([]);
   const [isPracticeMode, setIsPracticeMode] = useState(false);
   const [reviewFilter, setReviewFilter] = useState<"all" | "mistakes">("all");
   const [copied, setCopied] = useState(false);
+  const [bookmarked, setBookmarked] = useState(false);
+  const [showConfetti, setShowConfetti] = useState(false);
 
   const cfg = DIFFICULTY[level];
   const q = qs[idx];
 
-  function start(customQuestions?: Question[]) {
-    const sourceQuestions = customQuestions ?? shuffle(subject.questions).slice(0, cfg.count);
+  // Auto-start if coming from AI generator or Saved Questions
+  useEffect(() => {
+    if (isAI && typeof window !== "undefined") {
+      const raw = sessionStorage.getItem("quizora_ai_quiz");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { topic: string; difficulty: Difficulty; questions: Question[] };
+        setCustomTitle(parsed.topic);
+        setLevel(parsed.difficulty);
+        start(parsed.questions, false);
+      }
+    } else if (isSaved) {
+      const saved = loadBookmarks();
+      if (saved.length > 0) {
+        start(saved, true);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  // Sync bookmark star state when question changes
+  useEffect(() => {
+    if (q) setBookmarked(isBookmarked(q.q));
+  }, [q]);
+
+  // Keyboard shortcuts: 1-4 / A-D to answer, Enter/Space for Next
+  useEffect(() => {
+    if (phase !== "play" || !q) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if (picked === null) {
+        const map: Record<string, number> = { "1": 0, a: 0, "2": 1, b: 1, "3": 2, c: 2, "4": 3, d: 3 };
+        if (key in map) {
+          const optIdx = map[key]!;
+          if (!hiddenOptions.includes(optIdx) && optIdx < q.options.length) {
+            choose(optIdx);
+          }
+        }
+      } else if (key === "enter" || key === " ") {
+        e.preventDefault();
+        next();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  function start(customQuestions?: Question[], practice = false) {
+    const sourceQuestions =
+      customQuestions ?? (baseSubject ? shuffle(baseSubject.questions).slice(0, cfg.count) : []);
     const prepared = sourceQuestions.map((x) => {
       const order = shuffle(x.options.map((_, i) => i));
       return { ...x, options: order.map((i) => x.options[i]!), answer: order.indexOf(x.answer) };
@@ -127,20 +180,28 @@ function QuizPage() {
     setLeft(cfg.seconds);
     setLifelineUsed(false);
     setHiddenOptions([]);
-    setIsPracticeMode(Boolean(customQuestions));
+    setIsPracticeMode(practice);
     setReviewFilter("all");
     setCopied(false);
+    setShowConfetti(false);
     startRef.current = Date.now();
     setPhase("play");
   }
 
+  function handleBookmark() {
+    if (!q) return;
+    const added = toggleBookmark({
+      ...q,
+      subjectId: id,
+      subjectName: customTitle || baseSubject?.name || "General",
+    });
+    setBookmarked(added);
+  }
+
   function useFiftyFifty() {
     if (lifelineUsed || picked !== null || !q) return;
-    const wrongIndices = q.options
-      .map((_, i) => i)
-      .filter((i) => i !== q.answer);
-    const toHide = shuffle(wrongIndices).slice(0, 2);
-    setHiddenOptions(toHide);
+    const wrongIndices = q.options.map((_, i) => i).filter((i) => i !== q.answer);
+    setHiddenOptions(shuffle(wrongIndices).slice(0, 2));
     setLifelineUsed(true);
   }
 
@@ -156,13 +217,13 @@ function QuizPage() {
     if (idx + 1 >= qs.length) {
       const score = answers.filter((a, i) => a === qs[i]?.answer).length;
       const secs = Math.round((Date.now() - startRef.current) / 1000);
+      const pct = Math.round((score / qs.length) * 100);
       setElapsed(secs);
 
-      // Save to history only for full quizzes (not mistake practice runs)
       if (!isPracticeMode) {
         saveAttempt({
-          subjectId: subject.id,
-          subjectName: subject.name,
+          subjectId: id,
+          subjectName: customTitle || baseSubject?.name || "Quiz",
           difficulty: cfg.label,
           score,
           total: qs.length,
@@ -171,8 +232,9 @@ function QuizPage() {
         });
       }
 
-      if (Math.round((score / qs.length) * 100) >= 80) {
+      if (pct >= 80) {
         playTone("win", muted);
+        setShowConfetti(true);
       }
       setPhase("done");
       return;
@@ -184,7 +246,8 @@ function QuizPage() {
   }
 
   async function shareScore(score: number, total: number, pct: number) {
-    const shareText = `🎯 I scored ${score}/${total} (${pct}%) in ${subject.name} (${cfg.label}) on Quizora! Can you beat my score?`;
+    const titleName = customTitle || baseSubject?.name || "Quizora";
+    const shareText = `🎯 I scored ${score}/${total} (${pct}%) in ${titleName} (${cfg.label}) on Quizora! Can you beat my score?`;
     const shareUrl = typeof window !== "undefined" ? window.location.origin : "https://quiz-app-hira.vercel.app";
 
     if (typeof navigator !== "undefined" && navigator.share) {
@@ -192,7 +255,7 @@ function QuizPage() {
         await navigator.share({ title: "Quizora Score", text: shareText, url: shareUrl });
         return;
       } catch {
-        // Fallback to clipboard if user cancels share dialog
+        // Fallback to clipboard
       }
     }
 
@@ -213,19 +276,34 @@ function QuizPage() {
     return () => clearTimeout(t);
   });
 
+  const confettiColors = ["#c4f042", "#22d3ee", "#f472b6", "#facc15", "#a78bfa"];
+
   return (
     <div className="relative min-h-screen overflow-hidden px-6 py-8">
+      {/* Confetti Celebration on 80%+ Score */}
+      {showConfetti &&
+        Array.from({ length: 32 }).map((_, i) => (
+          <div
+            key={i}
+            className="confetti"
+            style={{
+              left: `${(i * 3.1) % 100}%`,
+              backgroundColor: confettiColors[i % confettiColors.length],
+              animationDelay: `${(i % 8) * 0.15}s`,
+            }}
+          />
+        ))}
+
       <div className="blob left-[-10%] top-[-10%] h-80 w-80 bg-secondary" />
       <div className="blob bottom-[-10%] right-[-10%] h-80 w-80 bg-accent [animation-delay:-5s]" />
+
       <div className="relative mx-auto max-w-2xl">
-        {/* Top Bar with Back Link & Sound Mute Toggle */}
         <div className="flex items-center justify-between">
           <Link to="/" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
             <ArrowLeft className="h-4 w-4" /> All subjects
           </Link>
           <button
             onClick={() => setMuted((m) => !m)}
-            title={muted ? "Unmute sound effects" : "Mute sound effects"}
             className="flex items-center gap-1.5 rounded-full border border-border bg-card/60 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur transition hover:border-primary hover:text-foreground"
           >
             {muted ? <VolumeX className="h-4 w-4 text-destructive" /> : <Volume2 className="h-4 w-4 text-primary" />}
@@ -233,13 +311,13 @@ function QuizPage() {
           </button>
         </div>
 
-        {phase === "setup" && (
+        {phase === "setup" && baseSubject && (
           <div className="pop mt-8 rounded-3xl border border-border bg-card/80 p-8 text-center backdrop-blur">
-            <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-gradient-hero text-primary-foreground">
-              <SubjectIcon name={subject.icon} className="h-8 w-8" />
+            <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-muted">
+              <SubjectIcon name={baseSubject.icon} className="h-8 w-8" />
             </div>
-            <h1 className="mt-5 text-3xl font-bold">{subject.name}</h1>
-            <p className="mt-2 text-muted-foreground">{subject.blurb}</p>
+            <h1 className="mt-5 text-3xl font-bold">{baseSubject.name}</h1>
+            <p className="mt-2 text-muted-foreground">{baseSubject.blurb}</p>
             <p className="mt-8 text-sm font-semibold">Choose difficulty</p>
             <div className="mt-3 grid grid-cols-3 gap-3">
               {(Object.keys(DIFFICULTY) as Difficulty[]).map((d) => (
@@ -275,18 +353,32 @@ function QuizPage() {
                 </span>
                 {isPracticeMode && (
                   <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-400">
-                    Mistake Review
+                    Practice Mode
                   </span>
                 )}
               </div>
 
               <div className="flex items-center gap-2">
-                {/* 50:50 Lifeline Button */}
+                {/* Bookmark Question Button */}
+                <button
+                  type="button"
+                  onClick={handleBookmark}
+                  title={bookmarked ? "Remove bookmark" : "Save question for later"}
+                  className={`flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                    bookmarked
+                      ? "border-amber-400/50 bg-amber-400/15 text-amber-400"
+                      : "border-border bg-card/60 text-muted-foreground hover:border-primary"
+                  }`}
+                >
+                  <Bookmark className={`h-3.5 w-3.5 ${bookmarked ? "fill-amber-400" : ""}`} />
+                  <span>{bookmarked ? "Saved" : "Save"}</span>
+                </button>
+
+                {/* 50:50 Lifeline */}
                 <button
                   type="button"
                   onClick={useFiftyFifty}
                   disabled={lifelineUsed || picked !== null}
-                  title="Eliminate 2 wrong options (Once per quiz)"
                   className={`flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition ${
                     lifelineUsed
                       ? "cursor-not-allowed border-border bg-muted/40 text-muted-foreground opacity-50"
@@ -366,10 +458,13 @@ function QuizPage() {
                     onClick={next}
                     className="mt-4 w-full rounded-full bg-primary py-3.5 font-semibold text-primary-foreground transition hover:scale-[1.02]"
                   >
-                    {idx + 1 >= qs.length ? "See results" : "Next question"}
+                    {idx + 1 >= qs.length ? "See results" : "Next question (Enter ↵)"}
                   </button>
                 </div>
               )}
+              <p className="mt-4 hidden text-center text-xs text-muted-foreground sm:block">
+                Tip: Press A–D or 1–4 to answer, Enter for next
+              </p>
             </div>
           </div>
         )}
@@ -421,7 +516,6 @@ function QuizPage() {
                   </div>
                 </div>
 
-                {/* Practice Mistakes Banner (if any wrong answers) */}
                 {missedQuestions.length > 0 && (
                   <div className="mt-6 flex flex-col items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-left sm:flex-row">
                     <div>
@@ -433,7 +527,7 @@ function QuizPage() {
                       </div>
                     </div>
                     <button
-                      onClick={() => start(missedQuestions)}
+                      onClick={() => start(missedQuestions, true)}
                       className="shrink-0 rounded-full bg-amber-400 px-4 py-2 text-xs font-bold text-black transition hover:opacity-90"
                     >
                       Practice Mistakes →
@@ -441,7 +535,6 @@ function QuizPage() {
                   </div>
                 )}
 
-                {/* Answer Breakdown with Filter Tabs */}
                 <div className="mt-8">
                   {missedQuestions.length > 0 && (
                     <div className="mb-3 flex items-center justify-between">
@@ -486,10 +579,9 @@ function QuizPage() {
                   </div>
                 </div>
 
-                {/* Action Buttons: Retry, Share, More Subjects */}
                 <div className="mt-8 grid grid-cols-3 gap-3">
                   <button
-                    onClick={() => setPhase("setup")}
+                    onClick={() => (isAI || isSaved ? start(qs, isPracticeMode) : setPhase("setup"))}
                     className="flex items-center justify-center gap-2 rounded-full border border-border py-3 text-sm font-semibold hover:border-primary"
                   >
                     <RotateCcw className="h-4 w-4" /> Retry
