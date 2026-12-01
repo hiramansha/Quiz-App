@@ -284,8 +284,22 @@ function QuizPage() {
         setP1Result({ score, secs });
         setPhase("handoff");
         return;
-      } else {
+} else {
         setP2Result({ score, secs });
+        const p1Won = p1Result.score > score || (p1Result.score === score && p1Result.secs < secs);
+        const winnerLabel =
+          p1Result.score === score && p1Result.secs === secs
+            ? "Tie Match"
+            : `${p1Won ? p1Name : p2Name} Won`;
+        saveAttempt({
+          subjectId: "battle-1v1",
+          subjectName: `⚔️ ${p1Name} vs ${p2Name} (${winnerLabel})`,
+          difficulty: "1v1 Battle",
+          score: Math.max(p1Result.score, score),
+          total: qs.length,
+          seconds: p1Result.secs + secs,
+          date: Date.now(),
+        });
         playTone("win", muted);
         setShowConfetti(true);
         setPhase("done");
