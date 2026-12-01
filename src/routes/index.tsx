@@ -1,7 +1,6 @@
-
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
-import { ArrowRight, History, Sparkles, Timer, Zap } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowRight, Flame, History, Search, Sparkles, Timer, Trophy, Zap } from "lucide-react";
 import { SUBJECTS } from "@/lib/questions";
 import { loadHistory, type Attempt } from "@/lib/history";
 import { SubjectIcon } from "@/components/SubjectIcon";
@@ -20,10 +19,83 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
+// Helper: Calculate Daily Streak & XP directly from existing Attempt history
+function calculateGamification(history: Attempt[]) {
+  if (!history.length) return { xp: 0, streak: 0 };
+
+  // XP: 10 XP per correct answer + 50 XP bonus for 100% score
+  const xp = history.reduce((sum, item) => {
+    const isPerfect = item.score === item.total && item.total > 0;
+    return sum + item.score * 10 + (isPerfect ? 50 : 0);
+  }, 0);
+
+  // Extract unique played dates (normalized to midnight)
+  const uniqueDays = Array.from(
+    new Set(
+      history
+        .map((h) => {
+          const rawDate = (h as Attempt & { date?: string; createdAt?: string; timestamp?: number }).date
+            ?? (h as Attempt & { createdAt?: string }).createdAt
+            ?? (h as Attempt & { timestamp?: number }).timestamp;
+          if (!rawDate) return null;
+          const d = new Date(rawDate);
+          return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        })
+        .filter((t): t is number => t !== null)
+    )
+  ).sort((a, b) => b - a);
+
+  if (!uniqueDays.length) return { xp, streak: 0 };
+
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const oneDay = 24 * 60 * 60 * 1000;
+
+  // Streak is active only if user played today or yesterday
+  if (uniqueDays[0] < today - oneDay) return { xp, streak: 0 };
+
+  let streak = 1;
+  for (let i = 0; i < uniqueDays.length - 1; i++) {
+    if (uniqueDays[i] - uniqueDays[i + 1] === oneDay) {
+      streak++;
+    } else {
+      break;
+    }
+  }
+
+  return { xp, streak };
+}
+
 function Index() {
   const [history, setHistory] = useState<Attempt[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+
   useEffect(() => setHistory(loadHistory()), []);
+
   const best = history.length ? Math.max(...history.map((h) => Math.round((h.score / h.total) * 100))) : 0;
+  const { xp, streak } = useMemo(() => calculateGamification(history), [history]);
+
+  // Filter subjects by search bar
+  const filteredSubjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return SUBJECTS;
+    return SUBJECTS.filter(
+      (s) => s.name.toLowerCase().includes(q) || s.blurb.toLowerCase().includes(q)
+    );
+  }, [searchQuery]);
+
+  // Best percentage per subject for progress bar
+  const subjectBestMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const h of history) {
+      const subId = (h as Attempt & { subjectId?: string; subject?: string }).subjectId
+        ?? (h as Attempt & { subject?: string }).subject;
+      if (!subId) continue;
+      const pct = Math.round((h.score / h.total) * 100);
+      map[subId] = Math.max(map[subId] ?? 0, pct);
+    }
+    return map;
+  }, [history]);
 
   return (
     <div className="relative min-h-screen overflow-hidden">
@@ -31,16 +103,42 @@ function Index() {
       <div className="blob right-[-10%] top-40 h-96 w-96 bg-accent [animation-delay:-4s]" />
       <div className="blob bottom-0 left-1/3 h-80 w-80 bg-primary [animation-delay:-8s]" />
 
-      <header className="relative mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
+      {/* Header with Streak, XP & History */}
+      <header className="relative mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6">
         <Link to="/" className="flex items-center gap-2 font-display text-xl font-bold">
-          <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-hero text-primary-foreground"><Zap className="h-5 w-5" /></span>
+          <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-hero text-primary-foreground">
+            <Zap className="h-5 w-5" />
+          </span>
           Quizora
         </Link>
-        <Link to="/history" className="flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-2 text-sm backdrop-blur transition hover:border-primary">
-          <History className="h-4 w-4" /> History
-        </Link>
+
+        <div className="flex items-center gap-2.5">
+          <div
+            title="Daily Streak"
+            className="flex items-center gap-1.5 rounded-full border border-orange-500/30 bg-orange-500/10 px-3.5 py-1.5 text-sm font-medium text-orange-400 backdrop-blur"
+          >
+            <Flame className="h-4 w-4 fill-orange-400/20" />
+            <span>{streak}d</span>
+          </div>
+
+          <div
+            title="Total Experience Points"
+            className="flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3.5 py-1.5 text-sm font-medium text-primary backdrop-blur"
+          >
+            <Trophy className="h-4 w-4" />
+            <span>{xp} XP</span>
+          </div>
+
+          <Link
+            to="/history"
+            className="flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm backdrop-blur transition hover:border-primary"
+          >
+            <History className="h-4 w-4" /> History
+          </Link>
+        </div>
       </header>
 
+      {/* Hero Section */}
       <section className="relative mx-auto max-w-6xl px-6 pb-12 pt-10 text-center">
         <p className="rise mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm text-muted-foreground backdrop-blur">
           <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · 8 subjects · 3 levels
@@ -52,14 +150,20 @@ function Index() {
           Pick a subject, beat the timer, and see instant explanations for every answer.
         </p>
         <div className="rise mt-8 flex flex-wrap justify-center gap-4 [animation-delay:.3s]">
-          <a href="#subjects" className="inline-flex items-center gap-2 rounded-full bg-primary px-7 py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:scale-105">
+          <a
+            href="#subjects"
+            className="inline-flex items-center gap-2 rounded-full bg-primary px-7 py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:scale-105"
+          >
             Start a quiz <ArrowRight className="h-4 w-4" />
           </a>
         </div>
-        <div className="rise mx-auto mt-12 grid max-w-2xl grid-cols-3 gap-4 [animation-delay:.4s]">
+
+        {/* Stats Grid (now 4 cards including XP) */}
+        <div className="rise mx-auto mt-12 grid max-w-3xl grid-cols-2 gap-4 sm:grid-cols-4 [animation-delay:.4s]">
           {[
             ["Quizzes taken", history.length],
             ["Best score", `${best}%`],
+            ["Total XP", xp],
             ["Subjects", SUBJECTS.length],
           ].map(([l, v]) => (
             <div key={l} className="rounded-2xl border border-border bg-card/60 p-4 backdrop-blur">
@@ -70,30 +174,77 @@ function Index() {
         </div>
       </section>
 
+      {/* Subjects Section with Search & Progress Bars */}
       <section id="subjects" className="relative mx-auto max-w-6xl px-6 pb-24">
-        <h2 className="mb-6 text-3xl font-bold">Choose a subject</h2>
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {SUBJECTS.map((s, i) => (
-            <Link
-              key={s.id}
-              to="/quiz/$subject"
-              params={{ subject: s.id }}
-              className="rise group relative overflow-hidden rounded-3xl border border-border bg-card p-6 transition duration-300 hover:-translate-y-1.5 hover:border-primary hover:shadow-glow"
-              style={{ animationDelay: `${0.05 * i}s` }}
-            >
-              <div className="absolute inset-x-0 top-0 h-1 bg-gradient-hero opacity-0 transition group-hover:opacity-100" />
-              <div className="grid h-12 w-12 place-items-center rounded-2xl bg-muted text-primary transition group-hover:rotate-6 group-hover:scale-110">
-                <SubjectIcon name={s.icon} className="h-6 w-6" />
-              </div>
-              <h3 className="mt-5 text-lg font-bold">{s.name}</h3>
-              <p className="mt-1 text-sm text-muted-foreground">{s.blurb}</p>
-              <div className="mt-5 flex items-center justify-between text-sm">
-                <span className="flex items-center gap-1 text-muted-foreground"><Timer className="h-4 w-4" />{s.questions.length} Qs</span>
-                <ArrowRight className="h-4 w-4 text-primary transition group-hover:translate-x-1" />
-              </div>
-            </Link>
-          ))}
+        <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <h2 className="text-3xl font-bold">Choose a subject</h2>
+
+          <div className="relative w-full sm:w-72">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search subjects..."
+              className="w-full rounded-full border border-border bg-card/60 py-2 pl-10 pr-4 text-sm outline-none backdrop-blur transition focus:border-primary"
+            />
+          </div>
         </div>
+
+        {filteredSubjects.length === 0 ? (
+          <div className="rounded-3xl border border-border bg-card/40 p-12 text-center text-muted-foreground">
+            No subjects matched "{searchQuery}".
+          </div>
+        ) : (
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+            {filteredSubjects.map((s, i) => {
+              const bestPct = subjectBestMap[s.id] ?? subjectBestMap[s.name] ?? 0;
+
+              return (
+                <Link
+                  key={s.id}
+                  to="/quiz/$subject"
+                  params={{ subject: s.id }}
+                  className="rise group relative flex flex-col justify-between overflow-hidden rounded-3xl border border-border bg-card p-6 transition duration-300 hover:-translate-y-1.5 hover:border-primary hover:shadow-glow"
+                  style={{ animationDelay: `${0.05 * i}s` }}
+                >
+                  <div>
+                    <div className="absolute inset-x-0 top-0 h-1 bg-gradient-hero opacity-0 transition group-hover:opacity-100" />
+                    <div className="flex items-start justify-between">
+                      <div className="grid h-12 w-12 place-items-center rounded-2xl bg-muted text-primary transition group-hover:rotate-6 group-hover:scale-110">
+                        <SubjectIcon name={s.icon} className="h-6 w-6" />
+                      </div>
+                      {bestPct > 0 && (
+                        <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
+                          Best: {bestPct}%
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="mt-5 text-lg font-bold">{s.name}</h3>
+                    <p className="mt-1 text-sm text-muted-foreground">{s.blurb}</p>
+                  </div>
+
+                  <div className="mt-5">
+                    {/* Mastery Progress Bar */}
+                    <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-primary transition-all duration-500"
+                        style={{ width: `${bestPct}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="flex items-center gap-1 text-muted-foreground">
+                        <Timer className="h-4 w-4" />
+                        {s.questions.length} Qs
+                      </span>
+                      <ArrowRight className="h-4 w-4 text-primary transition group-hover:translate-x-1" />
+                    </div>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );
