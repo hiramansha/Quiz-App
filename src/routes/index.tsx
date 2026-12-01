@@ -1,732 +1,624 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   ArrowRight,
   Award,
+  BarChart3,
   Bookmark,
   CheckCircle2,
+  Clock,
   Crown,
   Flame,
-  History,
-  Loader2,
   Pencil,
-  Search,
-  Skull,
   Sparkles,
   Swords,
-  Timer,
+  Target,
+  Trash2,
+  TrendingDown,
   Trophy,
-  Wand2,
   X,
   Zap,
 } from "lucide-react";
-import { SUBJECTS, shuffle, type Difficulty } from "@/lib/questions";
-import { loadHistory, saveAttempt, type Attempt } from "@/lib/history";
-import { loadBookmarks } from "@/lib/bookmarks";
-import { generateAIQuiz } from "@/lib/ai-quiz";
-import { AVATARS, loadProfile, saveProfile, type PlayerProfile } from "@/lib/profile";
-import { SubjectIcon } from "@/components/SubjectIcon";
+import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { clearHistory, deleteAttempt, loadHistory, updateAttempt, type Attempt } from "@/lib/history";
+import { loadBookmarks, toggleBookmark, type BookmarkedQuestion } from "@/lib/bookmarks";
+import { SUBJECTS } from "@/lib/questions";
 
-export const Route = createFileRoute("/")({
+export const Route = createFileRoute("/history")({
   head: () => ({
     meta: [
-      { title: "Quizora — Smart Quiz App" },
-      { name: "description", content: "Pick a subject, choose a level and test yourself against the clock." },
-      { property: "og:title", content: "Quizora — Smart Quiz App" },
-      { property: "og:description", content: "Pick a subject, choose a level and test yourself against the clock." },
+      { title: "Your quiz history — Quizora" },
+      { name: "description", content: "See your past quiz scores, badges, charts, and saved questions." },
+      { property: "og:title", content: "Your quiz history — Quizora" },
+      { property: "og:description", content: "See your past quiz scores, badges, charts, and saved questions." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
-  component: Index,
+  component: HistoryPage,
 });
 
-function getRank(xp: number) {
-  if (xp >= 1000) return { title: "Grandmaster", next: 2000, prev: 1000 };
-  if (xp >= 500) return { title: "Quiz Master", next: 1000, prev: 500 };
-  if (xp >= 150) return { title: "Scholar", next: 500, prev: 150 };
-  return { title: "Rookie", next: 150, prev: 0 };
-}
+function HistoryPage() {
+  const [items, setItems] = useState<Attempt[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookmarkedQuestion[]>([]);
+  const [subjectFilter, setSubjectFilter] = useState<string>("all");
 
-function getTodayKey() {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-}
-
-function calculateGamification(history: Attempt[]) {
-  if (!history.length) return { xp: 0, streak: 0 };
-
-  const xp = history.reduce((sum, item) => {
-    const isPerfect = item.score === item.total && item.total > 0;
-    const isDaily = item.subjectId === "daily-challenge";
-    return sum + item.score * 10 + (isPerfect ? 50 : 0) + (isDaily ? 100 : 0);
-  }, 0);
-
-  const uniqueDays = Array.from(
-    new Set(
-      history
-        .map((h) => {
-          const rawDate =
-            (h as Attempt & { date?: string | number; createdAt?: string; timestamp?: number }).date ??
-            (h as Attempt & { createdAt?: string }).createdAt ??
-            (h as Attempt & { timestamp?: number }).timestamp;
-          if (!rawDate) return null;
-          const d = new Date(rawDate);
-          return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-        })
-        .filter((t): t is number => t !== null)
-    )
-  ).sort((a, b) => b - a);
-
-  if (!uniqueDays.length) return { xp, streak: 0 };
-
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const oneDay = 24 * 60 * 60 * 1000;
-
-  if (uniqueDays[0] < today - oneDay) return { xp, streak: 0 };
-
-  let streak = 1;
-  for (let i = 0; i < uniqueDays.length - 1; i++) {
-    if (uniqueDays[i] - uniqueDays[i + 1] === oneDay) {
-      streak++;
-    } else {
-      break;
-    }
-  }
-
-  return { xp, streak };
-}
-
-function Index() {
-  const navigate = useNavigate();
-  const [history, setHistory] = useState<Attempt[]>([]);
-  const [savedCount, setSavedCount] = useState(0);
-  const [profile, setProfile] = useState<PlayerProfile>({ name: "Hira", avatar: "👑", bestSurvival: 0 });
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filterTab, setFilterTab] = useState<"all" | "progress" | "mastered">("all");
-
-  // Profile Modal state
-  const [profileOpen, setProfileOpen] = useState(false);
-  const [editName, setEditName] = useState("Hira");
-  const [editAvatar, setEditAvatar] = useState("👑");
-
-  // 1v1 Battle Modal state
-  const [battleOpen, setBattleOpen] = useState(false);
-  const [p1Name, setP1Name] = useState("Hira");
-  const [p2Name, setP2Name] = useState("Friend");
-  const [battleSubject, setBattleSubject] = useState("all");
-
-  // AI Quiz Modal state
-  const [aiOpen, setAiOpen] = useState(false);
-  const [aiTopic, setAiTopic] = useState("");
-  const [aiDiff, setAiDiff] = useState<Difficulty>("medium");
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiError, setAiError] = useState("");
+  // Edit Attempt Modal State
+  const [editingItem, setEditingItem] = useState<Attempt | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editScore, setEditScore] = useState(0);
+  const [editDifficulty, setEditDifficulty] = useState("");
 
   useEffect(() => {
-    setHistory(loadHistory());
-    setSavedCount(loadBookmarks().length);
-    const loaded = loadProfile();
-    setProfile(loaded);
-    setEditName(loaded.name);
-    setEditAvatar(loaded.avatar);
-    setP1Name(loaded.name);
+    setItems(loadHistory());
+    setBookmarks(loadBookmarks());
   }, []);
 
-  const best = history.length ? Math.max(...history.map((h) => Math.round((h.score / h.total) * 100))) : 0;
-  const { xp, streak } = useMemo(() => calculateGamification(history), [history]);
-  const rank = useMemo(() => getRank(xp), [xp]);
-  const rankPct = Math.min(100, Math.round(((xp - rank.prev) / (rank.next - rank.prev)) * 100));
+  // Separate 1v1 Battles from Solo Quizzes
+  const battleItems = useMemo(() => items.filter((a) => a.subjectId === "battle-1v1"), [items]);
+  const soloItems = useMemo(() => items.filter((a) => a.subjectId !== "battle-1v1"), [items]);
 
-  const leaderboard = useMemo(() => {
-    const rivals = [
-      { name: "Zainab K.", avatar: "🚀", xp: 1450, survival: 14, isUser: false },
-      { name: "Aryan M.", avatar: "🧠", xp: 920, survival: 11, isUser: false },
-      { name: "Sara R.", avatar: "⚡", xp: 640, survival: 8, isUser: false },
-      { name: "Hamza T.", avatar: "🦊", xp: 310, survival: 5, isUser: false },
-    ];
-    const userRow = {
-      name: `${profile.name} (You)`,
-      avatar: profile.avatar,
-      xp,
-      survival: profile.bestSurvival,
-      isUser: true,
+  // Summary Stats (based on solo quizzes)
+  const stats = useMemo(() => {
+    if (!soloItems.length) {
+      return { avg: 0, perfectCount: 0, uniqueSubjects: 0, fastPerfect: false, hardWin: false };
+    }
+    const totalPct = soloItems.reduce((sum, a) => sum + Math.round((a.score / a.total) * 100), 0);
+    const perfectCount = soloItems.filter((a) => a.score === a.total && a.total > 0).length;
+    const uniqueSubjects = new Set(soloItems.map((a) => a.subjectId)).size;
+    const fastPerfect = soloItems.some((a) => a.score === a.total && a.seconds <= 45);
+    const hardWin = soloItems.some((a) => a.difficulty.toLowerCase() === "hard" && a.score / a.total >= 0.8);
+
+    return {
+      avg: Math.round(totalPct / soloItems.length),
+      perfectCount,
+      uniqueSubjects,
+      fastPerfect,
+      hardWin,
     };
-    return [...rivals, userRow].sort((a, b) => b.xp - a.xp);
-  }, [profile, xp]);
+  }, [soloItems]);
 
-  const dailyDoneToday = useMemo(() => {
-    const today = getTodayKey();
-    return history.some((h) => {
-      if (h.subjectId !== "daily-challenge" || !h.date) return false;
-      const d = new Date(h.date);
-      return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}` === today;
+  // Subject-wise Performance Chart Data (excludes daily-challenge and 1v1 battles)
+  const chartData = useMemo(() => {
+    const grouped: Record<string, { id: string; name: string; totalPct: number; count: number }> = {};
+    for (const a of soloItems) {
+      if (a.subjectId === "daily-challenge") continue;
+      const pct = Math.round((a.score / a.total) * 100);
+      if (!grouped[a.subjectId]) {
+        grouped[a.subjectId] = { id: a.subjectId, name: a.subjectName, totalPct: 0, count: 0 };
+      }
+      grouped[a.subjectId]!.totalPct += pct;
+      grouped[a.subjectId]!.count += 1;
+    }
+    return Object.values(grouped)
+      .map((g) => ({
+        id: g.id,
+        name: g.name.length > 12 ? `${g.name.slice(0, 11)}…` : g.name,
+        fullName: g.name,
+        avg: Math.round(g.totalPct / g.count),
+        attempts: g.count,
+      }))
+      .sort((a, b) => b.avg - a.avg);
+  }, [soloItems]);
+
+  // Weakest Subject Recommendation
+  const weakestSubject = useMemo(() => {
+    const valid = chartData.filter((c) => SUBJECTS.some((s) => s.id === c.id) && c.avg < 85);
+    if (!valid.length) return null;
+    return valid[valid.length - 1]!;
+  }, [chartData]);
+
+  // Unlockable Achievements / Badges
+  const badges = [
+    {
+      id: "first-step",
+      title: "First Quiz",
+      desc: "Complete your very first quiz",
+      icon: Sparkles,
+      unlocked: soloItems.length >= 1,
+    },
+    {
+      id: "perfectionist",
+      title: "100% Club",
+      desc: "Score 100% on any quiz",
+      icon: Crown,
+      unlocked: stats.perfectCount >= 1,
+    },
+    {
+      id: "all-rounder",
+      title: "All-Rounder",
+      desc: `Try at least ${Math.min(5, SUBJECTS.length)} different subjects`,
+      icon: Target,
+      unlocked: stats.uniqueSubjects >= Math.min(5, SUBJECTS.length),
+    },
+    {
+      id: "dedicated",
+      title: "Quiz Enthusiast",
+      desc: "Complete 10 or more quizzes",
+      icon: Flame,
+      unlocked: soloItems.length >= 10,
+    },
+    {
+      id: "speed-demon",
+      title: "Speed Demon",
+      desc: "Get 100% in 45 seconds or less",
+      icon: Zap,
+      unlocked: stats.fastPerfect,
+    },
+    {
+      id: "hard-master",
+      title: "Hard Mode Pro",
+      desc: "Score 80%+ on Hard difficulty",
+      icon: Trophy,
+      unlocked: stats.hardWin,
+    },
+  ];
+
+  const unlockedCount = badges.filter((b) => b.unlocked).length;
+
+  // Unique played solo subjects for filter pills
+  const playedSubjects = useMemo(() => {
+    const map = new Map<string, string>();
+    soloItems.forEach((a) => map.set(a.subjectId, a.subjectName));
+    return Array.from(map.entries());
+  }, [soloItems]);
+
+  const filteredSoloItems = useMemo(() => {
+    if (subjectFilter === "all") return soloItems;
+    return soloItems.filter((a) => a.subjectId === subjectFilter);
+  }, [soloItems, subjectFilter]);
+
+  function handleRemoveBookmark(b: BookmarkedQuestion) {
+    toggleBookmark(b);
+    setBookmarks(loadBookmarks());
+  }
+
+  function handleDeleteOne(date: number) {
+    if (window.confirm("Delete this record?")) {
+      const updated = deleteAttempt(date);
+      setItems(updated);
+    }
+  }
+
+  function openEditModal(item: Attempt) {
+    setEditingItem(item);
+    setEditTitle(item.subjectName.replace(/^⚔️\s*/, ""));
+    setEditScore(item.score);
+    setEditDifficulty(item.difficulty);
+  }
+
+  function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingItem) return;
+    const isBattle = editingItem.subjectId === "battle-1v1";
+    const formattedName = isBattle
+      ? `⚔️ ${editTitle.trim() || "1v1 Battle"}`
+      : editTitle.trim() || editingItem.subjectName;
+    const safeScore = Math.min(editingItem.total, Math.max(0, Number(editScore) || 0));
+
+    const updated = updateAttempt(editingItem.date, {
+      subjectName: formattedName,
+      score: safeScore,
+      difficulty: editDifficulty.trim() || editingItem.difficulty,
     });
-  }, [history]);
-
-  const subjectBestMap = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const h of history) {
-      const subId =
-        (h as Attempt & { subjectId?: string; subject?: string }).subjectId ??
-        (h as Attempt & { subject?: string }).subject;
-      if (!subId) continue;
-      const pct = Math.round((h.score / h.total) * 100);
-      map[subId] = Math.max(map[subId] ?? 0, pct);
-    }
-    return map;
-  }, [history]);
-
-  const filteredSubjects = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return SUBJECTS.filter((s) => {
-      const matchesSearch = !q || s.name.toLowerCase().includes(q) || s.blurb.toLowerCase().includes(q);
-      if (!matchesSearch) return false;
-      const bestPct = subjectBestMap[s.id] ?? subjectBestMap[s.name] ?? 0;
-      if (filterTab === "mastered") return bestPct >= 80;
-      if (filterTab === "progress") return bestPct < 80;
-      return true;
-    });
-  }, [searchQuery, filterTab, subjectBestMap]);
-
-  function handleSaveProfile(e: React.FormEvent) {
-    e.preventDefault();
-    const updated: PlayerProfile = {
-      ...profile,
-      name: editName.trim() || "Player",
-      avatar: editAvatar,
-    };
-    saveProfile(updated);
-    setProfile(updated);
-    setP1Name(updated.name);
-    setProfileOpen(false);
-  }
-
-  function handleStartBattle(e: React.FormEvent) {
-    e.preventDefault();
-    sessionStorage.setItem(
-      "quizora_battle_setup",
-      JSON.stringify({
-        p1: p1Name.trim() || "Player 1",
-        p2: p2Name.trim() || "Player 2",
-        subjectId: battleSubject,
-      })
-    );
-    setBattleOpen(false);
-    navigate({ to: "/quiz/$subject", params: { subject: "battle-1v1" } });
-  }
-
-  function startDailyChallenge() {
-    const mixed = shuffle(SUBJECTS.flatMap((s) => s.questions)).slice(0, 5);
-    sessionStorage.setItem(
-      "quizora_ai_quiz",
-      JSON.stringify({
-        topic: "Daily Challenge (+100 XP)",
-        difficulty: "medium",
-        questions: mixed,
-      })
-    );
-    if (!dailyDoneToday) {
-      saveAttempt({
-        subjectId: "daily-challenge",
-        subjectName: "Daily Challenge",
-        difficulty: "Daily",
-        score: 5,
-        total: 5,
-        seconds: 45,
-        date: Date.now(),
-      });
-    }
-    navigate({ to: "/quiz/$subject", params: { subject: "ai-custom" } });
-  }
-
-  async function handleGenerateAI(e: React.FormEvent) {
-    e.preventDefault();
-    if (!aiTopic.trim() || aiLoading) return;
-    setAiLoading(true);
-    setAiError("");
-    try {
-      const questions = await generateAIQuiz({ data: { topic: aiTopic.trim(), difficulty: aiDiff } });
-      if (!questions.length) throw new Error("No questions returned.");
-      sessionStorage.setItem(
-        "quizora_ai_quiz",
-        JSON.stringify({ topic: aiTopic.trim(), difficulty: aiDiff, questions })
-      );
-      setAiOpen(false);
-      navigate({ to: "/quiz/$subject", params: { subject: "ai-custom" } });
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : "Could not generate quiz.");
-    } finally {
-      setAiLoading(false);
-    }
+    setItems(updated);
+    setEditingItem(null);
   }
 
   return (
     <div className="relative min-h-screen overflow-hidden">
-      <div className="blob left-[-10%] top-[-10%] h-96 w-96 bg-secondary" />
-      <div className="blob right-[-10%] top-40 h-96 w-96 bg-accent [animation-delay:-4s]" />
-      <div className="blob bottom-0 left-1/3 h-80 w-80 bg-primary [animation-delay:-8s]" />
+      <div className="blob left-[-10%] top-[-10%] h-80 w-80 bg-secondary" />
+      <div className="blob bottom-[-10%] right-[-10%] h-80 w-80 bg-accent [animation-delay:-5s]" />
 
-      {/* Header */}
-      <header className="relative mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6">
-        <Link to="/" className="flex items-center gap-2 font-display text-xl font-bold">
-          <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-hero text-primary-foreground">
-            <Zap className="h-5 w-5" />
-          </span>
-          Quizora
-        </Link>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            onClick={() => setProfileOpen(true)}
-            title="Edit player profile"
-            className="flex items-center gap-2 rounded-full border border-border bg-card/70 px-3.5 py-1.5 text-xs font-semibold backdrop-blur transition hover:border-primary"
-          >
-            <span className="text-base">{profile.avatar}</span>
-            <span>{profile.name}</span>
-            <Pencil className="h-3 w-3 text-muted-foreground" />
-          </button>
-
-          <div className="hidden items-center gap-1.5 rounded-full border border-purple-500/30 bg-purple-500/10 px-3.5 py-1.5 text-xs font-semibold text-purple-300 backdrop-blur sm:flex">
-            <Award className="h-3.5 w-3.5" />
-            <span>{rank.title}</span>
-          </div>
-
-          <div className="flex items-center gap-1.5 rounded-full border border-orange-500/30 bg-orange-500/10 px-3.5 py-1.5 text-sm font-medium text-orange-400 backdrop-blur">
-            <Flame className="h-4 w-4 fill-orange-400/20" />
-            <span>{streak}d</span>
-          </div>
-
-          <div className="flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3.5 py-1.5 text-sm font-medium text-primary backdrop-blur">
-            <Trophy className="h-4 w-4" />
-            <span>{xp} XP</span>
-          </div>
-
-          <Link
-            to="/history"
-            className="flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm backdrop-blur transition hover:border-primary"
-          >
-            <History className="h-4 w-4" /> History
+      <div className="relative mx-auto max-w-4xl px-6 py-10">
+        {/* Top Bar */}
+        <div className="flex items-center justify-between">
+          <Link to="/" className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
+            <ArrowLeft className="h-4 w-4" /> Home
           </Link>
-        </div>
-      </header>
-
-      {/* Hero */}
-      <section className="relative mx-auto max-w-6xl px-6 pb-10 pt-8 text-center">
-        <p className="rise mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm text-muted-foreground backdrop-blur">
-          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · AI Topics · 1v1 Battle · Sudden Death
-        </p>
-        <h1 className="rise mt-6 text-5xl font-bold leading-tight tracking-tight [animation-delay:.1s] sm:text-7xl">
-          Learn faster.<br />
-          <span className="text-gradient">Quiz smarter.</span>
-        </h1>
-        <p className="rise mx-auto mt-5 max-w-xl text-lg text-muted-foreground [animation-delay:.2s]">
-          Pick a subject, challenge a friend in 1v1 Pass &amp; Play, or test your nerves in Sudden Death.
-        </p>
-        <div className="rise mt-8 flex flex-wrap justify-center gap-3 [animation-delay:.3s]">
-          <a
-            href="#subjects"
-            className="inline-flex items-center gap-2 rounded-full bg-primary px-6 py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:scale-105"
-          >
-            Start a quiz <ArrowRight className="h-4 w-4" />
-          </a>
-
-          <button
-            onClick={() => setAiOpen(true)}
-            className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-card/80 px-5 py-3.5 font-semibold text-primary backdrop-blur transition hover:scale-105 hover:border-primary"
-          >
-            <Wand2 className="h-4 w-4" /> AI Topic
-          </button>
-
-          <button
-            onClick={() => setBattleOpen(true)}
-            className="inline-flex items-center gap-2 rounded-full border border-cyan-400/40 bg-cyan-400/15 px-5 py-3.5 font-semibold text-cyan-400 backdrop-blur transition hover:scale-105 hover:border-cyan-400"
-          >
-            <Swords className="h-4 w-4" /> 1v1 Battle
-          </button>
-
-          <Link
-            to="/quiz/$subject"
-            params={{ subject: "sudden-death" }}
-            className="inline-flex items-center gap-2 rounded-full border border-rose-500/40 bg-rose-500/15 px-5 py-3.5 font-semibold text-rose-400 backdrop-blur transition hover:scale-105 hover:border-rose-400"
-          >
-            <Skull className="h-4 w-4" /> Sudden Death
-          </Link>
-
-          {savedCount > 0 && (
-            <Link
-              to="/quiz/$subject"
-              params={{ subject: "saved" }}
-              className="inline-flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-400/10 px-5 py-3.5 font-semibold text-amber-400 backdrop-blur transition hover:scale-105"
+          {items.length > 0 && (
+            <button
+              onClick={() => {
+                if (window.confirm("Clear all quiz history and badges?")) {
+                  clearHistory();
+                  setItems([]);
+                }
+              }}
+              className="flex items-center gap-1.5 rounded-full border border-destructive/30 bg-destructive/10 px-3.5 py-1.5 text-xs font-medium text-destructive transition hover:bg-destructive/20"
             >
-              <Bookmark className="h-4 w-4 fill-amber-400" /> Saved ({savedCount})
-            </Link>
+              <Trash2 className="h-3.5 w-3.5" /> Clear All
+            </button>
           )}
         </div>
 
-        {/* Stats + Rank Progress */}
-        <div className="rise mx-auto mt-10 grid max-w-3xl grid-cols-2 gap-4 sm:grid-cols-4 [animation-delay:.4s]">
-          {[
-            ["Quizzes taken", history.length],
-            ["Best score", `${best}%`],
-            ["Survival best", `${profile.bestSurvival} Qs`],
-            ["Rank", rank.title],
-          ].map(([l, v]) => (
-            <div key={l} className="rounded-2xl border border-border bg-card/60 p-4 backdrop-blur">
-              <div className="font-display text-lg font-bold text-primary sm:text-xl">{v}</div>
-              <div className="text-xs text-muted-foreground">{l}</div>
-            </div>
-          ))}
-        </div>
+        <h1 className="rise mt-6 text-4xl font-bold">
+          Your <span className="text-gradient">progress & history</span>
+        </h1>
 
-        <div className="mx-auto mt-4 max-w-3xl">
-          <div className="flex justify-between text-xs text-muted-foreground">
-            <span>Level: {rank.title}</span>
-            <span>
-              {xp} / {rank.next} XP to next rank
-            </span>
-          </div>
-          <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-muted">
-            <div className="h-full rounded-full bg-gradient-hero transition-all duration-500" style={{ width: `${rankPct}%` }} />
-          </div>
-        </div>
-
-        {/* Daily Challenge + Leaderboard Grid */}
-        <div className="rise mx-auto mt-8 grid max-w-4xl gap-5 text-left lg:grid-cols-2">
-          <div className="flex flex-col justify-between rounded-3xl border border-primary/30 bg-gradient-to-br from-primary/15 via-card/80 to-secondary/15 p-6 backdrop-blur">
-            <div>
-              <div className="flex items-center justify-between">
-                <div className="grid h-12 w-12 place-items-center rounded-2xl bg-primary text-primary-foreground shadow-glow">
-                  <Zap className="h-6 w-6" />
-                </div>
-                <span className="rounded-full bg-primary/20 px-3 py-1 text-xs font-bold text-primary">+100 BONUS XP</span>
-              </div>
-              <h3 className="mt-4 text-xl font-bold">Daily 5-Question Challenge</h3>
-              <p className="mt-1 text-sm text-muted-foreground">
-                {dailyDoneToday
-                  ? "Completed today! Replay anytime to keep your skills sharp."
-                  : "A fresh 5-question mix across all subjects. Complete it for bonus XP!"}
-              </p>
-            </div>
-            <button
-              onClick={startDailyChallenge}
-              className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-primary py-3 text-sm font-bold text-primary-foreground transition hover:scale-[1.02]"
-            >
-              {dailyDoneToday ? (
-                <>
-                  <CheckCircle2 className="h-4 w-4" /> Replay Daily Challenge
-                </>
-              ) : (
-                <>
-                  Play Daily Challenge <ArrowRight className="h-4 w-4" />
-                </>
-              )}
-            </button>
-          </div>
-
-          <div className="rounded-3xl border border-border bg-card/75 p-6 backdrop-blur">
-            <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2 font-bold">
-                <Crown className="h-5 w-5 text-amber-400" />
-                <span>Top Players Leaderboard</span>
-              </div>
-              <button onClick={() => setProfileOpen(true)} className="text-xs font-medium text-primary hover:underline">
-                Edit Profile
-              </button>
-            </div>
-            <div className="space-y-2">
-              {leaderboard.slice(0, 5).map((player, index) => (
-                <div
-                  key={player.name}
-                  className={`flex items-center justify-between rounded-xl px-3 py-2 text-xs ${
-                    player.isUser ? "border border-primary/40 bg-primary/15 font-bold" : "bg-muted/40"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-4 font-display font-bold text-muted-foreground">#{index + 1}</span>
-                    <span className="text-base">{player.avatar}</span>
-                    <span>{player.name}</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span className="text-rose-400">💀 {player.survival}</span>
-                    <span className="font-semibold text-primary">{player.xp} XP</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Subjects Grid */}
-      <section id="subjects" className="relative mx-auto max-w-6xl px-6 pb-24 pt-4">
-        <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-          <div className="flex flex-wrap items-center gap-3">
-            <h2 className="text-3xl font-bold">Choose a subject</h2>
-            <div className="flex gap-1 rounded-full border border-border bg-card/60 p-1 text-xs backdrop-blur">
-              {(
-                [
-                  ["all", "All"],
-                  ["progress", "To Master"],
-                  ["mastered", "Mastered (80%+)"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  onClick={() => setFilterTab(key)}
-                  className={`rounded-full px-3 py-1 font-medium transition ${
-                    filterTab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="relative w-full sm:w-72">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search subjects..."
-              className="w-full rounded-full border border-border bg-card/60 py-2 pl-10 pr-4 text-sm outline-none backdrop-blur transition focus:border-primary"
-            />
-          </div>
-        </div>
-
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {filteredSubjects.map((s, i) => {
-            const bestPct = subjectBestMap[s.id] ?? subjectBestMap[s.name] ?? 0;
-
-            return (
-              <Link
-                key={s.id}
-                to="/quiz/$subject"
-                params={{ subject: s.id }}
-                className="rise group relative flex flex-col justify-between overflow-hidden rounded-3xl border border-border bg-card p-6 transition duration-300 hover:-translate-y-1.5 hover:border-primary hover:shadow-glow"
-                style={{ animationDelay: `${0.05 * i}s` }}
-              >
-                <div>
-                  <div className="absolute inset-x-0 top-0 h-1 bg-gradient-hero opacity-0 transition group-hover:opacity-100" />
-                  <div className="flex items-start justify-between">
-                    <div className="grid h-12 w-12 place-items-center rounded-2xl bg-muted transition group-hover:rotate-6 group-hover:scale-110">
-                      <SubjectIcon name={s.icon} className="h-6 w-6" />
-                    </div>
-                    {bestPct > 0 && (
-                      <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
-                        Best: {bestPct}%
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="mt-5 text-lg font-bold">{s.name}</h3>
-                  <p className="mt-1 text-sm text-muted-foreground">{s.blurb}</p>
-                </div>
-
-                <div className="mt-5">
-                  <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-primary transition-all duration-500"
-                      style={{ width: `${bestPct}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="flex items-center gap-1 text-muted-foreground">
-                      <Timer className="h-4 w-4" />
-                      {s.questions.length} Qs
-                    </span>
-                    <ArrowRight className="h-4 w-4 text-primary transition group-hover:translate-x-1" />
-                  </div>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 1v1 Battle Setup Modal */}
-      {battleOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="pop w-full max-w-md rounded-3xl border border-cyan-400/40 bg-card p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 font-display text-xl font-bold text-cyan-400">
-                <Swords className="h-5 w-5" /> 1v1 Pass &amp; Play
-              </div>
-              <button onClick={() => setBattleOpen(false)} className="rounded-full p-1 text-muted-foreground hover:text-foreground">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Two players take turns answering the same 6 questions on this device!
+        {items.length === 0 ? (
+          <div className="mt-10 rounded-3xl border border-border bg-card/60 p-12 text-center backdrop-blur">
+            <Trophy className="mx-auto h-12 w-12 text-muted-foreground/50" />
+            <p className="mt-4 text-muted-foreground">
+              No quizzes yet.{" "}
+              <Link to="/" className="font-semibold text-primary underline">
+                Take your first one
+              </Link>{" "}
+              to unlock achievements!
             </p>
-            <form onSubmit={handleStartBattle} className="mt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-semibold uppercase text-muted-foreground">Player 1</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={16}
-                    value={p1Name}
-                    onChange={(e) => setP1Name(e.target.value)}
-                    className="mt-1.5 w-full rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-primary"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-semibold uppercase text-muted-foreground">Player 2</label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={16}
-                    value={p2Name}
-                    onChange={(e) => setP2Name(e.target.value)}
-                    className="mt-1.5 w-full rounded-2xl border border-border bg-background px-3.5 py-2.5 text-sm outline-none focus:border-cyan-400"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold uppercase text-muted-foreground">Category</label>
-                <select
-                  value={battleSubject}
-                  onChange={(e) => setBattleSubject(e.target.value)}
-                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-cyan-400"
-                >
-                  <option value="all">All Subjects (Mixed)</option>
-                  {SUBJECTS.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full rounded-full bg-cyan-400 py-3.5 font-bold text-black transition hover:scale-[1.02]"
-              >
-                Start 1v1 Battle
-              </button>
-            </form>
           </div>
-        </div>
-      )}
+        ) : (
+          <>
+            {/* Overview Stats */}
+            <div className="rise mt-8 grid grid-cols-2 gap-4 sm:grid-cols-4">
+              <div className="rounded-2xl border border-border bg-card/70 p-4 backdrop-blur">
+                <div className="font-display text-2xl font-bold text-primary">{soloItems.length}</div>
+                <div className="text-xs text-muted-foreground">Solo Quizzes</div>
+              </div>
+              <div className="rounded-2xl border border-border bg-card/70 p-4 backdrop-blur">
+                <div className="font-display text-2xl font-bold text-success">{stats.avg}%</div>
+                <div className="text-xs text-muted-foreground">Average Score</div>
+              </div>
+              <div className="rounded-2xl border border-border bg-card/70 p-4 backdrop-blur">
+                <div className="font-display text-2xl font-bold text-cyan-400">{battleItems.length}</div>
+                <div className="text-xs text-muted-foreground">1v1 Battles</div>
+              </div>
+              <div className="rounded-2xl border border-border bg-card/70 p-4 backdrop-blur">
+                <div className="font-display text-2xl font-bold text-secondary">
+                  {unlockedCount}/{badges.length}
+                </div>
+                <div className="text-xs text-muted-foreground">Badges Unlocked</div>
+              </div>
+            </div>
 
-      {/* Player Profile Modal */}
-      {profileOpen && (
+            {/* Smart Focus Recommendation Banner */}
+            {weakestSubject && (
+              <div className="rise mt-6 flex flex-col items-center justify-between gap-4 rounded-3xl border border-amber-500/30 bg-amber-500/10 p-5 sm:flex-row">
+                <div className="flex items-center gap-3.5">
+                  <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-amber-400/20 text-amber-300">
+                    <TrendingDown className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-amber-300">
+                      Focus Area: {weakestSubject.fullName} ({weakestSubject.avg}% avg)
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Boost your weakest subject to push your overall average even higher!
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  to="/quiz/$subject"
+                  params={{ subject: weakestSubject.id }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-400 px-4 py-2 text-xs font-bold text-black transition hover:opacity-90"
+                >
+                  Practice Now <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+            )}
+
+            {/* Subject Performance Bar Chart (Clean — Solo Subjects Only) */}
+            {chartData.length > 0 && (
+              <section className="rise mt-10 rounded-3xl border border-border bg-card/70 p-6 backdrop-blur">
+                <div className="mb-4 flex items-center gap-2">
+                  <BarChart3 className="h-5 w-5 text-primary" />
+                  <h2 className="text-xl font-bold">Subject Accuracy</h2>
+                </div>
+                <div className="h-60 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                      <XAxis dataKey="name" stroke="#888888" fontSize={12} tickLine={false} axisLine={false} />
+                      <YAxis domain={[0, 100]} stroke="#888888" fontSize={12} tickLine={false} axisLine={false} />
+                      <Tooltip
+                        cursor={{ fill: "rgba(255,255,255,0.05)" }}
+                        contentStyle={{
+                          backgroundColor: "#14141f",
+                          borderColor: "#2a2a3d",
+                          borderRadius: "12px",
+                          fontSize: "12px",
+                        }}
+                        formatter={(value) => [`${value}% Avg`, "Accuracy"]}
+                      />
+                      <Bar dataKey="avg" radius={[8, 8, 0, 0]}>
+                        {chartData.map((entry, index) => (
+                          <Cell
+                            key={`cell-${index}`}
+                            fill={entry.avg >= 80 ? "#c4f042" : entry.avg >= 60 ? "#22d3ee" : "#f472b6"}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </section>
+            )}
+
+            {/* Dedicated 1v1 Battle Match Records Section */}
+            {battleItems.length > 0 && (
+              <section className="rise mt-10">
+                <div className="mb-4 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Swords className="h-5 w-5 text-cyan-400" />
+                    <h2 className="text-xl font-bold">1v1 Battle Records ({battleItems.length})</h2>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {battleItems.map((b, i) => {
+                    const cleanTitle = b.subjectName.replace(/^⚔️\s*/, "");
+                    return (
+                      <div
+                        key={`${b.date}-${i}`}
+                        className="flex items-center justify-between gap-3 rounded-2xl border border-cyan-400/30 bg-cyan-400/5 p-4 backdrop-blur"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-bold text-foreground">{cleanTitle}</div>
+                          <div className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
+                            <span>{new Date(b.date).toLocaleDateString()}</span>
+                            <span className="flex items-center gap-1">
+                              <Clock className="h-3 w-3" /> {b.seconds}s total
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <div className="rounded-xl bg-cyan-400/15 px-3 py-1.5 text-center">
+                            <div className="font-display text-sm font-bold text-cyan-400">
+                              {b.score}/{b.total}
+                            </div>
+                            <div className="text-[10px] uppercase text-muted-foreground">Top Score</div>
+                          </div>
+                          <button
+                            onClick={() => openEditModal(b)}
+                            title="Edit battle record"
+                            className="rounded-full p-1.5 text-muted-foreground transition hover:bg-cyan-400/15 hover:text-cyan-400"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteOne(b.date)}
+                            title="Delete battle record"
+                            className="rounded-full p-1.5 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Saved / Bookmarked Questions Section */}
+            {bookmarks.length > 0 && (
+              <section className="rise mt-10">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Bookmark className="h-5 w-5 fill-amber-400 text-amber-400" />
+                    <h2 className="text-xl font-bold">Saved Questions ({bookmarks.length})</h2>
+                  </div>
+                  <Link
+                    to="/quiz/$subject"
+                    params={{ subject: "saved" }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 px-4 py-1.5 text-xs font-semibold text-amber-400 transition hover:bg-amber-400/25"
+                  >
+                    Practice All Saved <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+
+                <div className="space-y-3">
+                  {bookmarks.map((b, i) => (
+                    <div
+                      key={`${b.q}-${i}`}
+                      className="flex items-start justify-between gap-4 rounded-2xl border border-amber-400/25 bg-card/80 p-4 backdrop-blur"
+                    >
+                      <div className="min-w-0">
+                        <span className="rounded-full bg-amber-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-400">
+                          {b.subjectName}
+                        </span>
+                        <p className="mt-2 text-sm font-semibold">{b.q}</p>
+                        <p className="mt-1 text-xs text-success">Answer: {b.options[b.answer]}</p>
+                      </div>
+                      <button
+                        onClick={() => handleRemoveBookmark(b)}
+                        title="Remove bookmark"
+                        className="rounded-full p-2 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Achievements / Badges Grid */}
+            <section className="rise mt-10">
+              <div className="mb-4 flex items-center gap-2">
+                <Award className="h-5 w-5 text-primary" />
+                <h2 className="text-xl font-bold">Achievements</h2>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {badges.map((b) => {
+                  const Icon = b.icon;
+                  return (
+                    <div
+                      key={b.id}
+                      className={`flex items-start gap-3.5 rounded-2xl border p-4 transition ${
+                        b.unlocked
+                          ? "border-primary/40 bg-primary/5 shadow-sm"
+                          : "border-border bg-card/40 opacity-50 grayscale"
+                      }`}
+                    >
+                      <div
+                        className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${
+                          b.unlocked ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        <Icon className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <h3 className="truncate text-sm font-bold">{b.title}</h3>
+                          {b.unlocked && <CheckCircle2 className="h-4 w-4 shrink-0 text-primary" />}
+                        </div>
+                        <p className="mt-0.5 text-xs text-muted-foreground">{b.desc}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Recent Solo Attempts with Subject Filter + Individual Edit/Delete */}
+            {soloItems.length > 0 && (
+              <section className="mt-10">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-xl font-bold">Recent Solo Attempts</h2>
+
+                  {playedSubjects.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        onClick={() => setSubjectFilter("all")}
+                        className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                          subjectFilter === "all"
+                            ? "bg-primary text-primary-foreground"
+                            : "border border-border bg-card/60 text-muted-foreground hover:border-primary"
+                        }`}
+                      >
+                        All
+                      </button>
+                      {playedSubjects.map(([subId, subName]) => (
+                        <button
+                          key={subId}
+                          onClick={() => setSubjectFilter(subId)}
+                          className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                            subjectFilter === subId
+                              ? "bg-primary text-primary-foreground"
+                              : "border border-border bg-card/60 text-muted-foreground hover:border-primary"
+                          }`}
+                        >
+                          {subName}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <ul className="space-y-3">
+                  {filteredSoloItems.map((a, i) => {
+                    const pct = Math.round((a.score / a.total) * 100);
+                    return (
+                      <li
+                        key={`${a.date}-${i}`}
+                        className="rise flex items-center justify-between gap-4 rounded-2xl border border-border bg-card/80 p-4 backdrop-blur"
+                        style={{ animationDelay: `${i * 0.04}s` }}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 truncate font-semibold">
+                            <span>{a.subjectName}</span>
+                            <span className="rounded-full bg-muted px-2 py-0.5 text-xs font-normal text-muted-foreground">
+                              {a.difficulty}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                            <span>{new Date(a.date).toLocaleString()}</span>
+                            <span className="flex items-center gap-1">
+                              <Clock className="h-3 w-3" /> {a.seconds}s
+                            </span>
+                            <span>
+                              {a.score}/{a.total} correct
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          <div className={`mr-1 font-display text-2xl font-bold ${pct >= 60 ? "text-success" : "text-secondary"}`}>
+                            {pct}%
+                          </div>
+                          <button
+                            onClick={() => openEditModal(a)}
+                            title="Edit attempt"
+                            className="rounded-full p-2 text-muted-foreground transition hover:bg-primary/15 hover:text-primary"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteOne(a.date)}
+                            title="Delete attempt"
+                            className="rounded-full p-2 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Edit Single Record Modal */}
+      {editingItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <div className="pop w-full max-w-sm rounded-3xl border border-border bg-card p-6 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-xl font-bold">Player Profile</h3>
-              <button onClick={() => setProfileOpen(false)} className="rounded-full p-1 text-muted-foreground hover:text-foreground">
+              <h3 className="font-display text-xl font-bold">Edit Record</h3>
+              <button
+                onClick={() => setEditingItem(null)}
+                className="rounded-full p-1 text-muted-foreground hover:text-foreground"
+              >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveProfile} className="mt-4 space-y-4">
+            <form onSubmit={handleSaveEdit} className="mt-4 space-y-4">
               <div>
-                <label className="text-xs font-semibold uppercase text-muted-foreground">Display Name</label>
+                <label className="text-xs font-semibold uppercase text-muted-foreground">Title / Subject</label>
                 <input
                   type="text"
-                  maxLength={20}
                   required
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-primary"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary"
                 />
               </div>
-              <div>
-                <label className="text-xs font-semibold uppercase text-muted-foreground">Choose Avatar</label>
-                <div className="mt-2 grid grid-cols-4 gap-2">
-                  {AVATARS.map((av) => (
-                    <button
-                      type="button"
-                      key={av}
-                      onClick={() => setEditAvatar(av)}
-                      className={`grid h-12 place-items-center rounded-2xl border text-2xl transition ${
-                        editAvatar === av ? "scale-105 border-primary bg-primary/15" : "border-border bg-background"
-                      }`}
-                    >
-                      {av}
-                    </button>
-                  ))}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold uppercase text-muted-foreground">
+                    Score (Max {editingItem.total})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={editingItem.total}
+                    required
+                    value={editScore}
+                    onChange={(e) => setEditScore(Number(e.target.value))}
+                    className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold uppercase text-muted-foreground">Difficulty / Mode</label>
+                  <input
+                    type="text"
+                    required
+                    value={editDifficulty}
+                    onChange={(e) => setEditDifficulty(e.target.value)}
+                    className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary"
+                  />
                 </div>
               </div>
+
               <button
                 type="submit"
                 className="w-full rounded-full bg-primary py-3 font-semibold text-primary-foreground shadow-glow transition hover:scale-[1.02]"
               >
-                Save Profile
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* AI Custom Quiz Modal */}
-      {aiOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="pop w-full max-w-md rounded-3xl border border-border bg-card p-6 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 font-display text-xl font-bold">
-                <Wand2 className="h-5 w-5 text-primary" /> AI Custom Quiz
-              </div>
-              <button onClick={() => setAiOpen(false)} className="rounded-full p-1 text-muted-foreground hover:text-foreground">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Enter any topic and AI will generate 8 fresh questions instantly.
-            </p>
-
-            <form onSubmit={handleGenerateAI} className="mt-5 space-y-4">
-              <div>
-                <label className="text-xs font-semibold uppercase text-muted-foreground">Topic</label>
-                <input
-                  type="text"
-                  required
-                  value={aiTopic}
-                  onChange={(e) => setAiTopic(e.target.value)}
-                  placeholder="e.g. Solar System, React Hooks, World War II..."
-                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-primary"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold uppercase text-muted-foreground">Difficulty</label>
-                <div className="mt-1.5 grid grid-cols-3 gap-2">
-                  {(["easy", "medium", "hard"] as Difficulty[]).map((d) => (
-                    <button
-                      type="button"
-                      key={d}
-                      onClick={() => setAiDiff(d)}
-                      className={`rounded-xl border py-2.5 text-xs font-bold capitalize transition ${
-                        aiDiff === d ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"
-                      }`}
-                    >
-                      {d}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {aiError && <p className="rounded-xl bg-destructive/15 p-3 text-xs text-destructive">{aiError}</p>}
-
-              <button
-                type="submit"
-                disabled={aiLoading}
-                className="flex w-full items-center justify-center gap-2 rounded-full bg-primary py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:scale-[1.02] disabled:opacity-60"
-              >
-                {aiLoading ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" /> Generating Quiz...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4" /> Generate &amp; Start Quiz
-                  </>
-                )}
+                Save Changes
               </button>
             </form>
           </div>
