@@ -5,23 +5,31 @@ import {
   Bookmark,
   Check,
   Clock,
+  Flame,
   RotateCcw,
   Share2,
+  Skull,
   Sparkles,
   Trophy,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
-import { DIFFICULTY, getSubject, shuffle, type Difficulty, type Question } from "@/lib/questions";
+import { DIFFICULTY, SUBJECTS, getSubject, shuffle, type Difficulty, type Question } from "@/lib/questions";
 import { grade, saveAttempt } from "@/lib/history";
 import { isBookmarked, loadBookmarks, toggleBookmark } from "@/lib/bookmarks";
+import { loadProfile, updateBestSurvival } from "@/lib/profile";
 import { SubjectIcon } from "@/components/SubjectIcon";
 
 export const Route = createFileRoute("/quiz/$subject")({
   loader: ({ params }) => {
-    if (params.subject === "ai-custom" || params.subject === "saved") {
-      return { id: params.subject, name: params.subject === "ai-custom" ? "AI Custom Quiz" : "Saved Questions" };
+    if (params.subject === "ai-custom" || params.subject === "saved" || params.subject === "sudden-death") {
+      const titles: Record<string, string> = {
+        "ai-custom": "AI Custom Quiz",
+        saved: "Saved Questions",
+        "sudden-death": "Sudden Death",
+      };
+      return { id: params.subject, name: titles[params.subject] ?? "Quiz" };
     }
     const s = getSubject(params.subject);
     if (!s) throw notFound();
@@ -94,9 +102,12 @@ function QuizPage() {
   const { subject: id } = Route.useParams();
   const isAI = id === "ai-custom";
   const isSaved = id === "saved";
-  const baseSubject = !isAI && !isSaved ? getSubject(id)! : null;
+  const isSuddenDeath = id === "sudden-death";
+  const baseSubject = !isAI && !isSaved && !isSuddenDeath ? getSubject(id)! : null;
 
-  const [customTitle, setCustomTitle] = useState(isAI ? "AI Custom Quiz" : isSaved ? "Saved Questions" : baseSubject?.name ?? "");
+  const [customTitle, setCustomTitle] = useState(
+    isAI ? "AI Custom Quiz" : isSaved ? "Saved Questions" : isSuddenDeath ? "Sudden Death" : baseSubject?.name ?? ""
+  );
   const [phase, setPhase] = useState<Phase>("setup");
   const [level, setLevel] = useState<Difficulty>("medium");
   const [qs, setQs] = useState<Question[]>([]);
@@ -115,11 +126,13 @@ function QuizPage() {
   const [copied, setCopied] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [showConfetti, setShowConfetti] = useState(false);
+  const [newSurvivalRecord, setNewSurvivalRecord] = useState(false);
 
   const cfg = DIFFICULTY[level];
+  const questionSeconds = isSuddenDeath ? 12 : cfg.seconds;
   const q = qs[idx];
 
-  // Auto-start if coming from AI generator or Saved Questions
+  // Auto-start for AI, Saved, or Sudden Death modes
   useEffect(() => {
     if (isAI && typeof window !== "undefined") {
       const raw = sessionStorage.getItem("quizora_ai_quiz");
@@ -134,6 +147,9 @@ function QuizPage() {
       if (saved.length > 0) {
         start(saved, true);
       }
+    } else if (isSuddenDeath) {
+      const allMixed = shuffle(SUBJECTS.flatMap((s) => s.questions));
+      start(allMixed, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -177,13 +193,14 @@ function QuizPage() {
     setIdx(0);
     setPicked(null);
     setAnswers([]);
-    setLeft(cfg.seconds);
+    setLeft(isSuddenDeath ? 12 : cfg.seconds);
     setLifelineUsed(false);
     setHiddenOptions([]);
     setIsPracticeMode(practice);
     setReviewFilter("all");
     setCopied(false);
     setShowConfetti(false);
+    setNewSurvivalRecord(false);
     startRef.current = Date.now();
     setPhase("play");
   }
@@ -205,6 +222,50 @@ function QuizPage() {
     setLifelineUsed(true);
   }
 
+  function finishQuiz(finalAnswers: (number | null)[], survivalOver = false) {
+    const score = finalAnswers.filter((a, i) => a === qs[i]?.answer).length;
+    const totalCount = isSuddenDeath ? finalAnswers.length : qs.length;
+    const secs = Math.round((Date.now() - startRef.current) / 1000);
+    const pct = totalCount > 0 ? Math.round((score / totalCount) * 100) : 0;
+    setElapsed(secs);
+
+    if (isSuddenDeath) {
+      const isRecord = updateBestSurvival(score);
+      setNewSurvivalRecord(isRecord && score > 0);
+      if (score >= 5) {
+        playTone("win", muted);
+        setShowConfetti(true);
+      }
+      if (score > 0) {
+        saveAttempt({
+          subjectId: "sudden-death",
+          subjectName: `Sudden Death (${score} Streak)`,
+          difficulty: "Survival",
+          score,
+          total: Math.max(score, survivalOver ? score + 1 : score),
+          seconds: secs,
+          date: Date.now(),
+        });
+      }
+    } else if (!isPracticeMode) {
+      saveAttempt({
+        subjectId: id,
+        subjectName: customTitle || baseSubject?.name || "Quiz",
+        difficulty: cfg.label,
+        score,
+        total: qs.length,
+        seconds: secs,
+        date: Date.now(),
+      });
+      if (pct >= 80) {
+        playTone("win", muted);
+        setShowConfetti(true);
+      }
+    }
+
+    setPhase("done");
+  }
+
   function choose(i: number | null) {
     if (picked !== null || !q) return;
     const chosen = i ?? -1;
@@ -214,40 +275,22 @@ function QuizPage() {
   }
 
   function next() {
-    if (idx + 1 >= qs.length) {
-      const score = answers.filter((a, i) => a === qs[i]?.answer).length;
-      const secs = Math.round((Date.now() - startRef.current) / 1000);
-      const pct = Math.round((score / qs.length) * 100);
-      setElapsed(secs);
-
-      if (!isPracticeMode) {
-        saveAttempt({
-          subjectId: id,
-          subjectName: customTitle || baseSubject?.name || "Quiz",
-          difficulty: cfg.label,
-          score,
-          total: qs.length,
-          seconds: secs,
-          date: Date.now(),
-        });
-      }
-
-      if (pct >= 80) {
-        playTone("win", muted);
-        setShowConfetti(true);
-      }
-      setPhase("done");
+    const isWrongInSuddenDeath = isSuddenDeath && picked !== q?.answer;
+    if (isWrongInSuddenDeath || idx + 1 >= qs.length) {
+      finishQuiz(answers, isWrongInSuddenDeath);
       return;
     }
     setIdx(idx + 1);
     setPicked(null);
     setHiddenOptions([]);
-    setLeft(cfg.seconds);
+    setLeft(questionSeconds);
   }
 
   async function shareScore(score: number, total: number, pct: number) {
     const titleName = customTitle || baseSubject?.name || "Quizora";
-    const shareText = `🎯 I scored ${score}/${total} (${pct}%) in ${titleName} (${cfg.label}) on Quizora! Can you beat my score?`;
+    const shareText = isSuddenDeath
+      ? `💀 I survived ${score} questions in a row in Sudden Death mode on Quizora! Can you beat my streak?`
+      : `🎯 I scored ${score}/${total} (${pct}%) in ${titleName} (${cfg.label}) on Quizora! Can you beat my score?`;
     const shareUrl = typeof window !== "undefined" ? window.location.origin : "https://quiz-app-hira.vercel.app";
 
     if (typeof navigator !== "undefined" && navigator.share) {
@@ -277,10 +320,11 @@ function QuizPage() {
   });
 
   const confettiColors = ["#c4f042", "#22d3ee", "#f472b6", "#facc15", "#a78bfa"];
+  const currentSurvivalStreak = answers.filter((a, i) => a === qs[i]?.answer).length;
 
   return (
     <div className="relative min-h-screen overflow-hidden px-6 py-8">
-      {/* Confetti Celebration on 80%+ Score */}
+      {/* Confetti Celebration */}
       {showConfetti &&
         Array.from({ length: 32 }).map((_, i) => (
           <div
@@ -348,9 +392,15 @@ function QuizPage() {
           <div className="mt-8">
             <div className="flex items-center justify-between gap-2 text-sm">
               <div className="flex items-center gap-2">
-                <span className="text-muted-foreground">
-                  Question {idx + 1} / {qs.length}
-                </span>
+                {isSuddenDeath ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 text-xs font-bold text-rose-400">
+                    <Skull className="h-3.5 w-3.5" /> Sudden Death · Streak: {currentSurvivalStreak}
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">
+                    Question {idx + 1} / {qs.length}
+                  </span>
+                )}
                 {isPracticeMode && (
                   <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-400">
                     Practice Mode
@@ -359,7 +409,6 @@ function QuizPage() {
               </div>
 
               <div className="flex items-center gap-2">
-                {/* Bookmark Question Button */}
                 <button
                   type="button"
                   onClick={handleBookmark}
@@ -374,7 +423,6 @@ function QuizPage() {
                   <span>{bookmarked ? "Saved" : "Save"}</span>
                 </button>
 
-                {/* 50:50 Lifeline */}
                 <button
                   type="button"
                   onClick={useFiftyFifty}
@@ -391,7 +439,7 @@ function QuizPage() {
 
                 <span
                   className={`flex items-center gap-1 rounded-full px-3 py-1 font-semibold ${
-                    left <= 5 ? "animate-pulse bg-destructive/20 text-destructive" : "bg-muted"
+                    left <= 4 ? "animate-pulse bg-destructive/20 text-destructive" : "bg-muted"
                   }`}
                 >
                   <Clock className="h-4 w-4" /> {left}s
@@ -401,18 +449,23 @@ function QuizPage() {
 
             <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted">
               <div
-                className="h-full bg-gradient-hero transition-all duration-500"
+                className={`h-full transition-all duration-500 ${isSuddenDeath ? "bg-rose-500" : "bg-gradient-hero"}`}
                 style={{ width: `${((idx + (picked !== null ? 1 : 0)) / qs.length) * 100}%` }}
               />
             </div>
             <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
               <div
                 className="h-full bg-secondary transition-all duration-1000 ease-linear"
-                style={{ width: `${(left / cfg.seconds) * 100}%` }}
+                style={{ width: `${(left / questionSeconds) * 100}%` }}
               />
             </div>
 
-            <div key={idx} className="rise mt-6 rounded-3xl border border-border bg-card/80 p-6 backdrop-blur sm:p-8">
+            <div
+              key={idx}
+              className={`rise mt-6 rounded-3xl border bg-card/80 p-6 backdrop-blur sm:p-8 ${
+                isSuddenDeath ? "border-rose-500/30" : "border-border"
+              }`}
+            >
               <h2 className="text-2xl font-bold leading-snug">{q.q}</h2>
               <div className="mt-6 grid gap-3">
                 {q.options.map((o, i) => {
@@ -456,9 +509,17 @@ function QuizPage() {
                   </p>
                   <button
                     onClick={next}
-                    className="mt-4 w-full rounded-full bg-primary py-3.5 font-semibold text-primary-foreground transition hover:scale-[1.02]"
+                    className={`mt-4 w-full rounded-full py-3.5 font-semibold transition hover:scale-[1.02] ${
+                      isSuddenDeath && picked !== q.answer
+                        ? "bg-rose-500 text-white"
+                        : "bg-primary text-primary-foreground"
+                    }`}
                   >
-                    {idx + 1 >= qs.length ? "See results" : "Next question (Enter ↵)"}
+                    {isSuddenDeath && picked !== q.answer
+                      ? "Game Over — See Streak"
+                      : idx + 1 >= qs.length
+                        ? "See results"
+                        : "Next question (Enter ↵)"}
                   </button>
                 </div>
               )}
@@ -472,51 +533,76 @@ function QuizPage() {
         {phase === "done" &&
           (() => {
             const score = answers.filter((a, i) => a === qs[i]?.answer).length;
-            const pct = Math.round((score / qs.length) * 100);
+            const totalAnswered = isSuddenDeath ? answers.length : qs.length;
+            const pct = totalAnswered > 0 ? Math.round((score / totalAnswered) * 100) : 0;
             const g = grade(pct);
-            const earnedXP = isPracticeMode ? 0 : score * 10 + (score === qs.length ? 50 : 0);
-            const missedQuestions = qs.filter((x, i) => answers[i] !== x.answer);
+            const earnedXP = isPracticeMode ? 0 : score * 10 + (!isSuddenDeath && score === qs.length ? 50 : 0);
+            const bestSurvival = loadProfile().bestSurvival;
+            const reviewedQuestions = qs.slice(0, totalAnswered);
+            const missedQuestions = reviewedQuestions.filter((x, i) => answers[i] !== x.answer);
             const displayedQuestions =
               reviewFilter === "mistakes"
-                ? qs.map((x, i) => ({ x, i })).filter(({ x, i }) => answers[i] !== x.answer)
-                : qs.map((x, i) => ({ x, i }));
+                ? reviewedQuestions.map((x, i) => ({ x, i })).filter(({ x, i }) => answers[i] !== x.answer)
+                : reviewedQuestions.map((x, i) => ({ x, i }));
 
             return (
               <div className="pop mt-8 rounded-3xl border border-border bg-card/80 p-8 text-center backdrop-blur">
-                <Trophy className="mx-auto h-14 w-14 text-primary" />
-                <h1 className="mt-4 text-3xl font-bold">{g.label}!</h1>
-
-                {!isPracticeMode && (
-                  <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3.5 py-1 text-xs font-semibold text-primary">
-                    <Sparkles className="h-3.5 w-3.5" /> +{earnedXP} XP Earned
-                  </div>
+                {isSuddenDeath ? (
+                  <>
+                    <Skull className="mx-auto h-14 w-14 text-rose-400" />
+                    <h1 className="mt-4 text-3xl font-bold">
+                      {newSurvivalRecord ? "New Survival Record!" : "Sudden Death Over"}
+                    </h1>
+                    <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/15 px-3.5 py-1 text-xs font-semibold text-rose-300">
+                      <Flame className="h-3.5 w-3.5" /> Best Streak: {bestSurvival} · +{earnedXP} XP
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <Trophy className="mx-auto h-14 w-14 text-primary" />
+                    <h1 className="mt-4 text-3xl font-bold">{g.label}!</h1>
+                    {!isPracticeMode && (
+                      <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3.5 py-1 text-xs font-semibold text-primary">
+                        <Sparkles className="h-3.5 w-3.5" /> +{earnedXP} XP Earned
+                      </div>
+                    )}
+                  </>
                 )}
 
                 <div
                   className="relative mx-auto mt-6 grid h-40 w-40 place-items-center rounded-full"
-                  style={{ background: `conic-gradient(var(--primary) ${pct * 3.6}deg, var(--muted) 0)` }}
+                  style={{
+                    background: `conic-gradient(${isSuddenDeath ? "#fb7185" : "var(--primary)"} ${
+                      (isSuddenDeath ? Math.min(100, score * 10) : pct) * 3.6
+                    }deg, var(--muted) 0)`,
+                  }}
                 >
                   <div className="grid h-32 w-32 place-items-center rounded-full bg-card">
                     <div>
-                      <div className="font-display text-4xl font-bold text-gradient">{pct}%</div>
-                      <div className="text-xs text-muted-foreground">Grade {g.tag}</div>
+                      <div className="font-display text-4xl font-bold text-gradient">
+                        {isSuddenDeath ? score : `${pct}%`}
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {isSuddenDeath ? "Survived" : `Grade ${g.tag}`}
+                      </div>
                     </div>
                   </div>
                 </div>
 
                 <div className="mt-6 grid grid-cols-3 gap-3 text-sm">
                   <div className="rounded-2xl bg-muted p-3">
-                    <div className="text-xl font-bold text-success">{score}</div>Correct
+                    <div className="text-xl font-bold text-success">{score}</div>
+                    {isSuddenDeath ? "Streak" : "Correct"}
                   </div>
                   <div className="rounded-2xl bg-muted p-3">
-                    <div className="text-xl font-bold text-destructive">{qs.length - score}</div>Wrong
+                    <div className="text-xl font-bold text-destructive">{totalAnswered - score}</div>Wrong
                   </div>
                   <div className="rounded-2xl bg-muted p-3">
                     <div className="text-xl font-bold">{elapsed}s</div>Time
                   </div>
                 </div>
 
-                {missedQuestions.length > 0 && (
+                {!isSuddenDeath && missedQuestions.length > 0 && (
                   <div className="mt-6 flex flex-col items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-left sm:flex-row">
                     <div>
                       <div className="text-sm font-semibold text-amber-300">
@@ -536,32 +622,6 @@ function QuizPage() {
                 )}
 
                 <div className="mt-8">
-                  {missedQuestions.length > 0 && (
-                    <div className="mb-3 flex items-center justify-between">
-                      <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                        Answer Review
-                      </span>
-                      <div className="flex gap-1 rounded-full border border-border bg-muted/50 p-1 text-xs">
-                        <button
-                          onClick={() => setReviewFilter("all")}
-                          className={`rounded-full px-3 py-1 font-medium transition ${
-                            reviewFilter === "all" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"
-                          }`}
-                        >
-                          All ({qs.length})
-                        </button>
-                        <button
-                          onClick={() => setReviewFilter("mistakes")}
-                          className={`rounded-full px-3 py-1 font-medium transition ${
-                            reviewFilter === "mistakes" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"
-                          }`}
-                        >
-                          Mistakes ({missedQuestions.length})
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
                   <div className="space-y-2 text-left">
                     {displayedQuestions.map(({ x, i }) => (
                       <div key={i} className="flex gap-2 rounded-xl border border-border p-3 text-sm">
@@ -581,13 +641,19 @@ function QuizPage() {
 
                 <div className="mt-8 grid grid-cols-3 gap-3">
                   <button
-                    onClick={() => (isAI || isSaved ? start(qs, isPracticeMode) : setPhase("setup"))}
+                    onClick={() =>
+                      isSuddenDeath
+                        ? start(shuffle(SUBJECTS.flatMap((s) => s.questions)), false)
+                        : isAI || isSaved
+                          ? start(qs, isPracticeMode)
+                          : setPhase("setup")
+                    }
                     className="flex items-center justify-center gap-2 rounded-full border border-border py-3 text-sm font-semibold hover:border-primary"
                   >
                     <RotateCcw className="h-4 w-4" /> Retry
                   </button>
                   <button
-                    onClick={() => shareScore(score, qs.length, pct)}
+                    onClick={() => shareScore(score, totalAnswered, pct)}
                     className="flex items-center justify-center gap-2 rounded-full border border-primary/40 bg-primary/10 py-3 text-sm font-semibold text-primary transition hover:bg-primary/20"
                   >
                     <Share2 className="h-4 w-4" /> {copied ? "Copied!" : "Share"}
