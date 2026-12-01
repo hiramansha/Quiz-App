@@ -1,8 +1,23 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Flame, History, Search, Sparkles, Timer, Trophy, Zap } from "lucide-react";
-import { SUBJECTS } from "@/lib/questions";
+import {
+  ArrowRight,
+  Bookmark,
+  Flame,
+  History,
+  Loader2,
+  Search,
+  Sparkles,
+  Timer,
+  Trophy,
+  Wand2,
+  X,
+  Zap,
+} from "lucide-react";
+import { SUBJECTS, type Difficulty } from "@/lib/questions";
 import { loadHistory, type Attempt } from "@/lib/history";
+import { loadBookmarks } from "@/lib/bookmarks";
+import { generateAIQuiz } from "@/lib/ai-quiz";
 import { SubjectIcon } from "@/components/SubjectIcon";
 
 export const Route = createFileRoute("/")({
@@ -19,24 +34,22 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
-// Helper: Calculate Daily Streak & XP directly from existing Attempt history
 function calculateGamification(history: Attempt[]) {
   if (!history.length) return { xp: 0, streak: 0 };
 
-  // XP: 10 XP per correct answer + 50 XP bonus for 100% score
   const xp = history.reduce((sum, item) => {
     const isPerfect = item.score === item.total && item.total > 0;
     return sum + item.score * 10 + (isPerfect ? 50 : 0);
   }, 0);
 
-  // Extract unique played dates (normalized to midnight)
   const uniqueDays = Array.from(
     new Set(
       history
         .map((h) => {
-          const rawDate = (h as Attempt & { date?: string; createdAt?: string; timestamp?: number }).date
-            ?? (h as Attempt & { createdAt?: string }).createdAt
-            ?? (h as Attempt & { timestamp?: number }).timestamp;
+          const rawDate =
+            (h as Attempt & { date?: string | number; createdAt?: string; timestamp?: number }).date ??
+            (h as Attempt & { createdAt?: string }).createdAt ??
+            (h as Attempt & { timestamp?: number }).timestamp;
           if (!rawDate) return null;
           const d = new Date(rawDate);
           return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -51,7 +64,6 @@ function calculateGamification(history: Attempt[]) {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const oneDay = 24 * 60 * 60 * 1000;
 
-  // Streak is active only if user played today or yesterday
   if (uniqueDays[0] < today - oneDay) return { xp, streak: 0 };
 
   let streak = 1;
@@ -67,29 +79,38 @@ function calculateGamification(history: Attempt[]) {
 }
 
 function Index() {
+  const navigate = useNavigate();
   const [history, setHistory] = useState<Attempt[]>([]);
+  const [savedCount, setSavedCount] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
 
-  useEffect(() => setHistory(loadHistory()), []);
+  // AI Quiz Modal state
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiTopic, setAiTopic] = useState("");
+  const [aiDiff, setAiDiff] = useState<Difficulty>("medium");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState("");
+
+  useEffect(() => {
+    setHistory(loadHistory());
+    setSavedCount(loadBookmarks().length);
+  }, []);
 
   const best = history.length ? Math.max(...history.map((h) => Math.round((h.score / h.total) * 100))) : 0;
   const { xp, streak } = useMemo(() => calculateGamification(history), [history]);
 
-  // Filter subjects by search bar
   const filteredSubjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return SUBJECTS;
-    return SUBJECTS.filter(
-      (s) => s.name.toLowerCase().includes(q) || s.blurb.toLowerCase().includes(q)
-    );
+    return SUBJECTS.filter((s) => s.name.toLowerCase().includes(q) || s.blurb.toLowerCase().includes(q));
   }, [searchQuery]);
 
-  // Best percentage per subject for progress bar
   const subjectBestMap = useMemo(() => {
     const map: Record<string, number> = {};
     for (const h of history) {
-      const subId = (h as Attempt & { subjectId?: string; subject?: string }).subjectId
-        ?? (h as Attempt & { subject?: string }).subject;
+      const subId =
+        (h as Attempt & { subjectId?: string; subject?: string }).subjectId ??
+        (h as Attempt & { subject?: string }).subject;
       if (!subId) continue;
       const pct = Math.round((h.score / h.total) * 100);
       map[subId] = Math.max(map[subId] ?? 0, pct);
@@ -97,13 +118,34 @@ function Index() {
     return map;
   }, [history]);
 
+  async function handleGenerateAI(e: React.FormEvent) {
+    e.preventDefault();
+    if (!aiTopic.trim() || aiLoading) return;
+    setAiLoading(true);
+    setAiError("");
+    try {
+      const questions = await generateAIQuiz({ data: { topic: aiTopic.trim(), difficulty: aiDiff } });
+      if (!questions.length) throw new Error("No questions returned.");
+      sessionStorage.setItem(
+        "quizora_ai_quiz",
+        JSON.stringify({ topic: aiTopic.trim(), difficulty: aiDiff, questions })
+      );
+      setAiOpen(false);
+      navigate({ to: "/quiz/$subject", params: { subject: "ai-custom" } });
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Could not generate quiz. Check API key.");
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
   return (
     <div className="relative min-h-screen overflow-hidden">
       <div className="blob left-[-10%] top-[-10%] h-96 w-96 bg-secondary" />
       <div className="blob right-[-10%] top-40 h-96 w-96 bg-accent [animation-delay:-4s]" />
       <div className="blob bottom-0 left-1/3 h-80 w-80 bg-primary [animation-delay:-8s]" />
 
-      {/* Header with Streak, XP & History */}
+      {/* Header */}
       <header className="relative mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-6 py-6">
         <Link to="/" className="flex items-center gap-2 font-display text-xl font-bold">
           <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-hero text-primary-foreground">
@@ -113,18 +155,12 @@ function Index() {
         </Link>
 
         <div className="flex items-center gap-2.5">
-          <div
-            title="Daily Streak"
-            className="flex items-center gap-1.5 rounded-full border border-orange-500/30 bg-orange-500/10 px-3.5 py-1.5 text-sm font-medium text-orange-400 backdrop-blur"
-          >
+          <div className="flex items-center gap-1.5 rounded-full border border-orange-500/30 bg-orange-500/10 px-3.5 py-1.5 text-sm font-medium text-orange-400 backdrop-blur">
             <Flame className="h-4 w-4 fill-orange-400/20" />
             <span>{streak}d</span>
           </div>
 
-          <div
-            title="Total Experience Points"
-            className="flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3.5 py-1.5 text-sm font-medium text-primary backdrop-blur"
-          >
+          <div className="flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3.5 py-1.5 text-sm font-medium text-primary backdrop-blur">
             <Trophy className="h-4 w-4" />
             <span>{xp} XP</span>
           </div>
@@ -138,27 +174,45 @@ function Index() {
         </div>
       </header>
 
-      {/* Hero Section */}
+      {/* Hero */}
       <section className="relative mx-auto max-w-6xl px-6 pb-12 pt-10 text-center">
         <p className="rise mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm text-muted-foreground backdrop-blur">
-          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · 8 subjects · 3 levels
+          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · 8 subjects · AI Custom Topics
         </p>
         <h1 className="rise mt-6 text-5xl font-bold leading-tight tracking-tight [animation-delay:.1s] sm:text-7xl">
-          Learn faster.<br /><span className="text-gradient">Quiz smarter.</span>
+          Learn faster.<br />
+          <span className="text-gradient">Quiz smarter.</span>
         </h1>
         <p className="rise mx-auto mt-5 max-w-xl text-lg text-muted-foreground [animation-delay:.2s]">
-          Pick a subject, beat the timer, and see instant explanations for every answer.
+          Pick a subject, generate an AI quiz on any topic, and beat the timer.
         </p>
-        <div className="rise mt-8 flex flex-wrap justify-center gap-4 [animation-delay:.3s]">
+        <div className="rise mt-8 flex flex-wrap justify-center gap-3 [animation-delay:.3s]">
           <a
             href="#subjects"
             className="inline-flex items-center gap-2 rounded-full bg-primary px-7 py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:scale-105"
           >
             Start a quiz <ArrowRight className="h-4 w-4" />
           </a>
+
+          <button
+            onClick={() => setAiOpen(true)}
+            className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-card/80 px-6 py-3.5 font-semibold text-primary backdrop-blur transition hover:scale-105 hover:border-primary"
+          >
+            <Wand2 className="h-4 w-4" /> AI Topic Quiz
+          </button>
+
+          {savedCount > 0 && (
+            <Link
+              to="/quiz/$subject"
+              params={{ subject: "saved" }}
+              className="inline-flex items-center gap-2 rounded-full border border-amber-400/40 bg-amber-400/10 px-6 py-3.5 font-semibold text-amber-400 backdrop-blur transition hover:scale-105"
+            >
+              <Bookmark className="h-4 w-4 fill-amber-400" /> Saved ({savedCount})
+            </Link>
+          )}
         </div>
 
-        {/* Stats Grid (now 4 cards including XP) */}
+        {/* Stats */}
         <div className="rise mx-auto mt-12 grid max-w-3xl grid-cols-2 gap-4 sm:grid-cols-4 [animation-delay:.4s]">
           {[
             ["Quizzes taken", history.length],
@@ -174,7 +228,7 @@ function Index() {
         </div>
       </section>
 
-      {/* Subjects Section with Search & Progress Bars */}
+      {/* Subjects Grid */}
       <section id="subjects" className="relative mx-auto max-w-6xl px-6 pb-24">
         <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <h2 className="text-3xl font-bold">Choose a subject</h2>
@@ -191,61 +245,123 @@ function Index() {
           </div>
         </div>
 
-        {filteredSubjects.length === 0 ? (
-          <div className="rounded-3xl border border-border bg-card/40 p-12 text-center text-muted-foreground">
-            No subjects matched "{searchQuery}".
-          </div>
-        ) : (
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-            {filteredSubjects.map((s, i) => {
-              const bestPct = subjectBestMap[s.id] ?? subjectBestMap[s.name] ?? 0;
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+          {filteredSubjects.map((s, i) => {
+            const bestPct = subjectBestMap[s.id] ?? subjectBestMap[s.name] ?? 0;
 
-              return (
-                <Link
-                  key={s.id}
-                  to="/quiz/$subject"
-                  params={{ subject: s.id }}
-                  className="rise group relative flex flex-col justify-between overflow-hidden rounded-3xl border border-border bg-card p-6 transition duration-300 hover:-translate-y-1.5 hover:border-primary hover:shadow-glow"
-                  style={{ animationDelay: `${0.05 * i}s` }}
-                >
-                  <div>
-                    <div className="absolute inset-x-0 top-0 h-1 bg-gradient-hero opacity-0 transition group-hover:opacity-100" />
-                    <div className="flex items-start justify-between">
-                      <div className="grid h-12 w-12 place-items-center rounded-2xl bg-muted text-primary transition group-hover:rotate-6 group-hover:scale-110">
-                        <SubjectIcon name={s.icon} className="h-6 w-6" />
-                      </div>
-                      {bestPct > 0 && (
-                        <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
-                          Best: {bestPct}%
-                        </span>
-                      )}
+            return (
+              <Link
+                key={s.id}
+                to="/quiz/$subject"
+                params={{ subject: s.id }}
+                className="rise group relative flex flex-col justify-between overflow-hidden rounded-3xl border border-border bg-card p-6 transition duration-300 hover:-translate-y-1.5 hover:border-primary hover:shadow-glow"
+                style={{ animationDelay: `${0.05 * i}s` }}
+              >
+                <div>
+                  <div className="absolute inset-x-0 top-0 h-1 bg-gradient-hero opacity-0 transition group-hover:opacity-100" />
+                  <div className="flex items-start justify-between">
+                    <div className="grid h-12 w-12 place-items-center rounded-2xl bg-muted transition group-hover:rotate-6 group-hover:scale-110">
+                      <SubjectIcon name={s.icon} className="h-6 w-6" />
                     </div>
-                    <h3 className="mt-5 text-lg font-bold">{s.name}</h3>
-                    <p className="mt-1 text-sm text-muted-foreground">{s.blurb}</p>
-                  </div>
-
-                  <div className="mt-5">
-                    {/* Mastery Progress Bar */}
-                    <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full bg-primary transition-all duration-500"
-                        style={{ width: `${bestPct}%` }}
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="flex items-center gap-1 text-muted-foreground">
-                        <Timer className="h-4 w-4" />
-                        {s.questions.length} Qs
+                    {bestPct > 0 && (
+                      <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-primary">
+                        Best: {bestPct}%
                       </span>
-                      <ArrowRight className="h-4 w-4 text-primary transition group-hover:translate-x-1" />
-                    </div>
+                    )}
                   </div>
-                </Link>
-              );
-            })}
-          </div>
-        )}
+                  <h3 className="mt-5 text-lg font-bold">{s.name}</h3>
+                  <p className="mt-1 text-sm text-muted-foreground">{s.blurb}</p>
+                </div>
+
+                <div className="mt-5">
+                  <div className="mb-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full bg-primary transition-all duration-500"
+                      style={{ width: `${bestPct}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="flex items-center gap-1 text-muted-foreground">
+                      <Timer className="h-4 w-4" />
+                      {s.questions.length} Qs
+                    </span>
+                    <ArrowRight className="h-4 w-4 text-primary transition group-hover:translate-x-1" />
+                  </div>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
       </section>
+
+      {/* AI Custom Quiz Modal */}
+      {aiOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="pop w-full max-w-md rounded-3xl border border-border bg-card p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-display text-xl font-bold">
+                <Wand2 className="h-5 w-5 text-primary" /> AI Custom Quiz
+              </div>
+              <button onClick={() => setAiOpen(false)} className="rounded-full p-1 text-muted-foreground hover:text-foreground">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Enter any topic and AI will generate 8 fresh questions instantly.
+            </p>
+
+            <form onSubmit={handleGenerateAI} className="mt-5 space-y-4">
+              <div>
+                <label className="text-xs font-semibold uppercase text-muted-foreground">Topic</label>
+                <input
+                  type="text"
+                  required
+                  value={aiTopic}
+                  onChange={(e) => setAiTopic(e.target.value)}
+                  placeholder="e.g. Solar System, React Hooks, World War II..."
+                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-3 text-sm outline-none focus:border-primary"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold uppercase text-muted-foreground">Difficulty</label>
+                <div className="mt-1.5 grid grid-cols-3 gap-2">
+                  {(["easy", "medium", "hard"] as Difficulty[]).map((d) => (
+                    <button
+                      type="button"
+                      key={d}
+                      onClick={() => setAiDiff(d)}
+                      className={`rounded-xl border py-2.5 text-xs font-bold capitalize transition ${
+                        aiDiff === d ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"
+                      }`}
+                    >
+                      {d}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {aiError && <p className="rounded-xl bg-destructive/15 p-3 text-xs text-destructive">{aiError}</p>}
+
+              <button
+                type="submit"
+                disabled={aiLoading}
+                className="flex w-full items-center justify-center gap-2 rounded-full bg-primary py-3.5 font-semibold text-primary-foreground shadow-glow transition hover:scale-[1.02] disabled:opacity-60"
+              >
+                {aiLoading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" /> Generating Quiz...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4" /> Generate & Start Quiz
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
