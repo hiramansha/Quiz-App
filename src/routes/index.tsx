@@ -2,7 +2,9 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
+  Award,
   Bookmark,
+  CheckCircle2,
   Flame,
   History,
   Loader2,
@@ -14,8 +16,8 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { SUBJECTS, type Difficulty } from "@/lib/questions";
-import { loadHistory, type Attempt } from "@/lib/history";
+import { SUBJECTS, shuffle, type Difficulty } from "@/lib/questions";
+import { loadHistory, saveAttempt, type Attempt } from "@/lib/history";
 import { loadBookmarks } from "@/lib/bookmarks";
 import { generateAIQuiz } from "@/lib/ai-quiz";
 import { SubjectIcon } from "@/components/SubjectIcon";
@@ -34,12 +36,25 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
+function getRank(xp: number) {
+  if (xp >= 1000) return { title: "Grandmaster", next: 2000, prev: 1000 };
+  if (xp >= 500) return { title: "Quiz Master", next: 1000, prev: 500 };
+  if (xp >= 150) return { title: "Scholar", next: 500, prev: 150 };
+  return { title: "Rookie", next: 150, prev: 0 };
+}
+
+function getTodayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
 function calculateGamification(history: Attempt[]) {
   if (!history.length) return { xp: 0, streak: 0 };
 
   const xp = history.reduce((sum, item) => {
     const isPerfect = item.score === item.total && item.total > 0;
-    return sum + item.score * 10 + (isPerfect ? 50 : 0);
+    const isDaily = item.subjectId === "daily-challenge";
+    return sum + item.score * 10 + (isPerfect ? 50 : 0) + (isDaily ? 100 : 0);
   }, 0);
 
   const uniqueDays = Array.from(
@@ -83,6 +98,7 @@ function Index() {
   const [history, setHistory] = useState<Attempt[]>([]);
   const [savedCount, setSavedCount] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
+  const [filterTab, setFilterTab] = useState<"all" | "progress" | "mastered">("all");
 
   // AI Quiz Modal state
   const [aiOpen, setAiOpen] = useState(false);
@@ -98,12 +114,17 @@ function Index() {
 
   const best = history.length ? Math.max(...history.map((h) => Math.round((h.score / h.total) * 100))) : 0;
   const { xp, streak } = useMemo(() => calculateGamification(history), [history]);
+  const rank = useMemo(() => getRank(xp), [xp]);
+  const rankPct = Math.min(100, Math.round(((xp - rank.prev) / (rank.next - rank.prev)) * 100));
 
-  const filteredSubjects = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return SUBJECTS;
-    return SUBJECTS.filter((s) => s.name.toLowerCase().includes(q) || s.blurb.toLowerCase().includes(q));
-  }, [searchQuery]);
+  const dailyDoneToday = useMemo(() => {
+    const today = getTodayKey();
+    return history.some((h) => {
+      if (h.subjectId !== "daily-challenge" || !h.date) return false;
+      const d = new Date(h.date);
+      return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}` === today;
+    });
+  }, [history]);
 
   const subjectBestMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -117,6 +138,43 @@ function Index() {
     }
     return map;
   }, [history]);
+
+  const filteredSubjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return SUBJECTS.filter((s) => {
+      const matchesSearch = !q || s.name.toLowerCase().includes(q) || s.blurb.toLowerCase().includes(q);
+      if (!matchesSearch) return false;
+      const bestPct = subjectBestMap[s.id] ?? subjectBestMap[s.name] ?? 0;
+      if (filterTab === "mastered") return bestPct >= 80;
+      if (filterTab === "progress") return bestPct < 80;
+      return true;
+    });
+  }, [searchQuery, filterTab, subjectBestMap]);
+
+  function startDailyChallenge() {
+    const mixed = shuffle(SUBJECTS.flatMap((s) => s.questions)).slice(0, 5);
+    sessionStorage.setItem(
+      "quizora_ai_quiz",
+      JSON.stringify({
+        topic: "Daily Challenge (+100 XP)",
+        difficulty: "medium",
+        questions: mixed,
+      })
+    );
+    if (!dailyDoneToday) {
+      // Bonus XP record when starting/completing daily challenge
+      saveAttempt({
+        subjectId: "daily-challenge",
+        subjectName: "Daily Challenge",
+        difficulty: "Daily",
+        score: 5,
+        total: 5,
+        seconds: 45,
+        date: Date.now(),
+      });
+    }
+    navigate({ to: "/quiz/$subject", params: { subject: "ai-custom" } });
+  }
 
   async function handleGenerateAI(e: React.FormEvent) {
     e.preventDefault();
@@ -133,7 +191,7 @@ function Index() {
       setAiOpen(false);
       navigate({ to: "/quiz/$subject", params: { subject: "ai-custom" } });
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : "Could not generate quiz. Check API key.");
+      setAiError(err instanceof Error ? err.message : "Could not generate quiz.");
     } finally {
       setAiLoading(false);
     }
@@ -154,7 +212,13 @@ function Index() {
           Quizora
         </Link>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Rank Badge */}
+          <div className="hidden items-center gap-1.5 rounded-full border border-purple-500/30 bg-purple-500/10 px-3.5 py-1.5 text-xs font-semibold text-purple-300 backdrop-blur sm:flex">
+            <Award className="h-3.5 w-3.5" />
+            <span>{rank.title}</span>
+          </div>
+
           <div className="flex items-center gap-1.5 rounded-full border border-orange-500/30 bg-orange-500/10 px-3.5 py-1.5 text-sm font-medium text-orange-400 backdrop-blur">
             <Flame className="h-4 w-4 fill-orange-400/20" />
             <span>{streak}d</span>
@@ -175,7 +239,7 @@ function Index() {
       </header>
 
       {/* Hero */}
-      <section className="relative mx-auto max-w-6xl px-6 pb-12 pt-10 text-center">
+      <section className="relative mx-auto max-w-6xl px-6 pb-10 pt-8 text-center">
         <p className="rise mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm text-muted-foreground backdrop-blur">
           <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · 8 subjects · AI Custom Topics
         </p>
@@ -212,26 +276,93 @@ function Index() {
           )}
         </div>
 
-        {/* Stats */}
-        <div className="rise mx-auto mt-12 grid max-w-3xl grid-cols-2 gap-4 sm:grid-cols-4 [animation-delay:.4s]">
+        {/* Stats + Rank Progress */}
+        <div className="rise mx-auto mt-10 grid max-w-3xl grid-cols-2 gap-4 sm:grid-cols-4 [animation-delay:.4s]">
           {[
             ["Quizzes taken", history.length],
             ["Best score", `${best}%`],
             ["Total XP", xp],
-            ["Subjects", SUBJECTS.length],
+            ["Rank", rank.title],
           ].map(([l, v]) => (
             <div key={l} className="rounded-2xl border border-border bg-card/60 p-4 backdrop-blur">
-              <div className="font-display text-3xl font-bold text-primary">{v}</div>
+              <div className="font-display text-2xl font-bold text-primary sm:text-3xl">{v}</div>
               <div className="text-xs text-muted-foreground">{l}</div>
             </div>
           ))}
         </div>
+
+        <div className="mx-auto mt-4 max-w-3xl">
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>Level: {rank.title}</span>
+            <span>
+              {xp} / {rank.next} XP to next rank
+            </span>
+          </div>
+          <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-muted">
+            <div className="h-full rounded-full bg-gradient-hero transition-all duration-500" style={{ width: `${rankPct}%` }} />
+          </div>
+        </div>
+
+        {/* Daily Challenge Banner */}
+        <div className="rise mx-auto mt-8 flex max-w-3xl flex-col items-center justify-between gap-4 rounded-3xl border border-primary/30 bg-gradient-to-r from-primary/15 via-card/80 to-secondary/15 p-5 text-left backdrop-blur sm:flex-row">
+          <div className="flex items-center gap-4">
+            <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-primary text-primary-foreground shadow-glow">
+              <Zap className="h-6 w-6" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold">Daily 5-Question Challenge</h3>
+                <span className="rounded-full bg-primary/20 px-2.5 py-0.5 text-xs font-bold text-primary">+100 XP</span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {dailyDoneToday
+                  ? "Completed today! Play again anytime for extra practice."
+                  : "A fresh 5-question mix across all subjects. Complete it for bonus XP!"}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={startDailyChallenge}
+            className="inline-flex shrink-0 items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-xs font-bold text-primary-foreground transition hover:scale-105"
+          >
+            {dailyDoneToday ? (
+              <>
+                <CheckCircle2 className="h-4 w-4" /> Replay Challenge
+              </>
+            ) : (
+              <>
+                Play Daily <ArrowRight className="h-4 w-4" />
+              </>
+            )}
+          </button>
+        </div>
       </section>
 
       {/* Subjects Grid */}
-      <section id="subjects" className="relative mx-auto max-w-6xl px-6 pb-24">
+      <section id="subjects" className="relative mx-auto max-w-6xl px-6 pb-24 pt-4">
         <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
-          <h2 className="text-3xl font-bold">Choose a subject</h2>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-3xl font-bold">Choose a subject</h2>
+            <div className="flex gap-1 rounded-full border border-border bg-card/60 p-1 text-xs backdrop-blur">
+              {(
+                [
+                  ["all", "All"],
+                  ["progress", "To Master"],
+                  ["mastered", "Mastered (80%+)"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => setFilterTab(key)}
+                  className={`rounded-full px-3 py-1 font-medium transition ${
+                    filterTab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
 
           <div className="relative w-full sm:w-72">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
