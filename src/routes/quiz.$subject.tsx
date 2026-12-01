@@ -1,6 +1,17 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, Clock, RotateCcw, Trophy, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  Clock,
+  RotateCcw,
+  Share2,
+  Sparkles,
+  Trophy,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { DIFFICULTY, getSubject, shuffle, type Difficulty, type Question } from "@/lib/questions";
 import { grade, saveAttempt } from "@/lib/history";
 import { SubjectIcon } from "@/components/SubjectIcon";
@@ -22,13 +33,61 @@ export const Route = createFileRoute("/quiz/$subject")({
     ],
   }),
   notFoundComponent: () => (
-    <div className="grid min-h-screen place-items-center"><Link to="/" className="text-primary underline">Subject not found — go home</Link></div>
+    <div className="grid min-h-screen place-items-center">
+      <Link to="/" className="text-primary underline">
+        Subject not found — go home
+      </Link>
+    </div>
   ),
   errorComponent: () => <div className="grid min-h-screen place-items-center">Something went wrong.</div>,
   component: QuizPage,
 });
 
 type Phase = "setup" | "play" | "done";
+
+// Zero-dependency Web Audio API sound effects
+function playTone(type: "correct" | "wrong" | "win", muted: boolean) {
+  if (muted || typeof window === "undefined") return;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    const now = ctx.currentTime;
+    if (type === "correct") {
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(523.25, now); // C5
+      osc.frequency.setValueAtTime(659.25, now + 0.09); // E5
+      gain.gain.setValueAtTime(0.12, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      osc.start(now);
+      osc.stop(now + 0.28);
+    } else if (type === "wrong") {
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.linearRampToValueAtTime(160, now + 0.22);
+      gain.gain.setValueAtTime(0.12, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    } else if (type === "win") {
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.setValueAtTime(659.25, now + 0.1);
+      osc.frequency.setValueAtTime(783.99, now + 0.2);
+      osc.frequency.setValueAtTime(1046.5, now + 0.3);
+      gain.gain.setValueAtTime(0.14, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+      osc.start(now);
+      osc.stop(now + 0.55);
+    }
+  } catch {
+    // Ignore audio errors if blocked by browser autoplay policy
+  }
+}
 
 function QuizPage() {
   const { subject: id } = Route.useParams();
@@ -43,22 +102,54 @@ function QuizPage() {
   const startRef = useRef(0);
   const [elapsed, setElapsed] = useState(0);
 
+  // New interactive states
+  const [muted, setMuted] = useState(false);
+  const [lifelineUsed, setLifelineUsed] = useState(false);
+  const [hiddenOptions, setHiddenOptions] = useState<number[]>([]);
+  const [isPracticeMode, setIsPracticeMode] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<"all" | "mistakes">("all");
+  const [copied, setCopied] = useState(false);
+
   const cfg = DIFFICULTY[level];
   const q = qs[idx];
 
-  function start() {
-    const picked = shuffle(subject.questions).slice(0, cfg.count).map((x) => {
+  function start(customQuestions?: Question[]) {
+    const sourceQuestions = customQuestions ?? shuffle(subject.questions).slice(0, cfg.count);
+    const prepared = sourceQuestions.map((x) => {
       const order = shuffle(x.options.map((_, i) => i));
       return { ...x, options: order.map((i) => x.options[i]!), answer: order.indexOf(x.answer) };
     });
-    setQs(picked); setIdx(0); setPicked(null); setAnswers([]); setLeft(cfg.seconds);
-    startRef.current = Date.now(); setPhase("play");
+
+    setQs(prepared);
+    setIdx(0);
+    setPicked(null);
+    setAnswers([]);
+    setLeft(cfg.seconds);
+    setLifelineUsed(false);
+    setHiddenOptions([]);
+    setIsPracticeMode(Boolean(customQuestions));
+    setReviewFilter("all");
+    setCopied(false);
+    startRef.current = Date.now();
+    setPhase("play");
+  }
+
+  function useFiftyFifty() {
+    if (lifelineUsed || picked !== null || !q) return;
+    const wrongIndices = q.options
+      .map((_, i) => i)
+      .filter((i) => i !== q.answer);
+    const toHide = shuffle(wrongIndices).slice(0, 2);
+    setHiddenOptions(toHide);
+    setLifelineUsed(true);
   }
 
   function choose(i: number | null) {
     if (picked !== null || !q) return;
-    setPicked(i ?? -1);
+    const chosen = i ?? -1;
+    setPicked(chosen);
     setAnswers((a) => [...a, i]);
+    playTone(chosen === q.answer ? "correct" : "wrong", muted);
   }
 
   function next() {
@@ -66,16 +157,58 @@ function QuizPage() {
       const score = answers.filter((a, i) => a === qs[i]?.answer).length;
       const secs = Math.round((Date.now() - startRef.current) / 1000);
       setElapsed(secs);
-      saveAttempt({ subjectId: subject.id, subjectName: subject.name, difficulty: cfg.label, score, total: qs.length, seconds: secs, date: Date.now() });
+
+      // Save to history only for full quizzes (not mistake practice runs)
+      if (!isPracticeMode) {
+        saveAttempt({
+          subjectId: subject.id,
+          subjectName: subject.name,
+          difficulty: cfg.label,
+          score,
+          total: qs.length,
+          seconds: secs,
+          date: Date.now(),
+        });
+      }
+
+      if (Math.round((score / qs.length) * 100) >= 80) {
+        playTone("win", muted);
+      }
       setPhase("done");
       return;
     }
-    setIdx(idx + 1); setPicked(null); setLeft(cfg.seconds);
+    setIdx(idx + 1);
+    setPicked(null);
+    setHiddenOptions([]);
+    setLeft(cfg.seconds);
+  }
+
+  async function shareScore(score: number, total: number, pct: number) {
+    const shareText = `🎯 I scored ${score}/${total} (${pct}%) in ${subject.name} (${cfg.label}) on Quizora! Can you beat my score?`;
+    const shareUrl = typeof window !== "undefined" ? window.location.origin : "https://quiz-app-hira.vercel.app";
+
+    if (typeof navigator !== "undefined" && navigator.share) {
+      try {
+        await navigator.share({ title: "Quizora Score", text: shareText, url: shareUrl });
+        return;
+      } catch {
+        // Fallback to clipboard if user cancels share dialog
+      }
+    }
+
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(`${shareText} 👉 ${shareUrl}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    }
   }
 
   useEffect(() => {
     if (phase !== "play" || picked !== null) return;
-    if (left <= 0) { choose(null); return; }
+    if (left <= 0) {
+      choose(null);
+      return;
+    }
     const t = setTimeout(() => setLeft((l) => l - 1), 1000);
     return () => clearTimeout(t);
   });
@@ -85,53 +218,135 @@ function QuizPage() {
       <div className="blob left-[-10%] top-[-10%] h-80 w-80 bg-secondary" />
       <div className="blob bottom-[-10%] right-[-10%] h-80 w-80 bg-accent [animation-delay:-5s]" />
       <div className="relative mx-auto max-w-2xl">
-        <Link to="/" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /> All subjects</Link>
+        {/* Top Bar with Back Link & Sound Mute Toggle */}
+        <div className="flex items-center justify-between">
+          <Link to="/" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground">
+            <ArrowLeft className="h-4 w-4" /> All subjects
+          </Link>
+          <button
+            onClick={() => setMuted((m) => !m)}
+            title={muted ? "Unmute sound effects" : "Mute sound effects"}
+            className="flex items-center gap-1.5 rounded-full border border-border bg-card/60 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur transition hover:border-primary hover:text-foreground"
+          >
+            {muted ? <VolumeX className="h-4 w-4 text-destructive" /> : <Volume2 className="h-4 w-4 text-primary" />}
+            <span>{muted ? "Muted" : "Sound On"}</span>
+          </button>
+        </div>
 
         {phase === "setup" && (
           <div className="pop mt-8 rounded-3xl border border-border bg-card/80 p-8 text-center backdrop-blur">
-            <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-gradient-hero text-primary-foreground"><SubjectIcon name={subject.icon} className="h-8 w-8" /></div>
+            <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-gradient-hero text-primary-foreground">
+              <SubjectIcon name={subject.icon} className="h-8 w-8" />
+            </div>
             <h1 className="mt-5 text-3xl font-bold">{subject.name}</h1>
             <p className="mt-2 text-muted-foreground">{subject.blurb}</p>
             <p className="mt-8 text-sm font-semibold">Choose difficulty</p>
             <div className="mt-3 grid grid-cols-3 gap-3">
               {(Object.keys(DIFFICULTY) as Difficulty[]).map((d) => (
-                <button key={d} onClick={() => setLevel(d)}
-                  className={`rounded-2xl border p-4 transition ${level === d ? "border-primary bg-primary/10 scale-105" : "border-border hover:border-muted-foreground"}`}>
+                <button
+                  key={d}
+                  onClick={() => setLevel(d)}
+                  className={`rounded-2xl border p-4 transition ${
+                    level === d ? "scale-105 border-primary bg-primary/10" : "border-border hover:border-muted-foreground"
+                  }`}
+                >
                   <div className="font-bold">{DIFFICULTY[d].label}</div>
-                  <div className="text-xs text-muted-foreground">{DIFFICULTY[d].count} Qs · {DIFFICULTY[d].seconds}s</div>
+                  <div className="text-xs text-muted-foreground">
+                    {DIFFICULTY[d].count} Qs · {DIFFICULTY[d].seconds}s
+                  </div>
                 </button>
               ))}
             </div>
-            <button onClick={start} className="mt-8 w-full rounded-full bg-primary py-4 font-semibold text-primary-foreground shadow-glow transition hover:scale-[1.02]">Start quiz</button>
+            <button
+              onClick={() => start()}
+              className="mt-8 w-full rounded-full bg-primary py-4 font-semibold text-primary-foreground shadow-glow transition hover:scale-[1.02]"
+            >
+              Start quiz
+            </button>
           </div>
         )}
 
         {phase === "play" && q && (
           <div className="mt-8">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-muted-foreground">Question {idx + 1} / {qs.length}</span>
-              <span className={`flex items-center gap-1 rounded-full px-3 py-1 font-semibold ${left <= 5 ? "bg-destructive/20 text-destructive animate-pulse" : "bg-muted"}`}>
-                <Clock className="h-4 w-4" /> {left}s
-              </span>
+            <div className="flex items-center justify-between gap-2 text-sm">
+              <div className="flex items-center gap-2">
+                <span className="text-muted-foreground">
+                  Question {idx + 1} / {qs.length}
+                </span>
+                {isPracticeMode && (
+                  <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-400">
+                    Mistake Review
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {/* 50:50 Lifeline Button */}
+                <button
+                  type="button"
+                  onClick={useFiftyFifty}
+                  disabled={lifelineUsed || picked !== null}
+                  title="Eliminate 2 wrong options (Once per quiz)"
+                  className={`flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                    lifelineUsed
+                      ? "cursor-not-allowed border-border bg-muted/40 text-muted-foreground opacity-50"
+                      : "border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>50:50</span>
+                </button>
+
+                <span
+                  className={`flex items-center gap-1 rounded-full px-3 py-1 font-semibold ${
+                    left <= 5 ? "animate-pulse bg-destructive/20 text-destructive" : "bg-muted"
+                  }`}
+                >
+                  <Clock className="h-4 w-4" /> {left}s
+                </span>
+              </div>
             </div>
+
             <div className="mt-3 h-2 overflow-hidden rounded-full bg-muted">
-              <div className="h-full bg-gradient-hero transition-all duration-500" style={{ width: `${((idx + (picked !== null ? 1 : 0)) / qs.length) * 100}%` }} />
+              <div
+                className="h-full bg-gradient-hero transition-all duration-500"
+                style={{ width: `${((idx + (picked !== null ? 1 : 0)) / qs.length) * 100}%` }}
+              />
             </div>
             <div className="mt-2 h-1 overflow-hidden rounded-full bg-muted">
-              <div className="h-full bg-secondary transition-all duration-1000 ease-linear" style={{ width: `${(left / cfg.seconds) * 100}%` }} />
+              <div
+                className="h-full bg-secondary transition-all duration-1000 ease-linear"
+                style={{ width: `${(left / cfg.seconds) * 100}%` }}
+              />
             </div>
 
             <div key={idx} className="rise mt-6 rounded-3xl border border-border bg-card/80 p-6 backdrop-blur sm:p-8">
               <h2 className="text-2xl font-bold leading-snug">{q.q}</h2>
               <div className="mt-6 grid gap-3">
                 {q.options.map((o, i) => {
-                  const isAns = i === q.answer, isPick = i === picked;
-                  const state = picked === null ? "border-border hover:border-primary hover:bg-muted"
-                    : isAns ? "border-success bg-success/15 pop" : isPick ? "border-destructive bg-destructive/15 shake" : "border-border opacity-50";
+                  const isHidden = hiddenOptions.includes(i) && picked === null;
+                  const isAns = i === q.answer;
+                  const isPick = i === picked;
+                  const state =
+                    picked === null
+                      ? isHidden
+                        ? "pointer-events-none border-border/40 opacity-25 line-through"
+                        : "border-border hover:border-primary hover:bg-muted"
+                      : isAns
+                        ? "pop border-success bg-success/15"
+                        : isPick
+                          ? "shake border-destructive bg-destructive/15"
+                          : "border-border opacity-50";
                   return (
-                    <button key={o} disabled={picked !== null} onClick={() => choose(i)}
-                      className={`flex items-center gap-3 rounded-2xl border-2 p-4 text-left font-medium transition ${state}`}>
-                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-muted text-sm">{String.fromCharCode(65 + i)}</span>
+                    <button
+                      key={o}
+                      disabled={picked !== null || isHidden}
+                      onClick={() => choose(i)}
+                      className={`flex items-center gap-3 rounded-2xl border-2 p-4 text-left font-medium transition ${state}`}
+                    >
+                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-muted text-sm">
+                        {String.fromCharCode(65 + i)}
+                      </span>
                       <span className="min-w-0 flex-1">{o}</span>
                       {picked !== null && isAns && <Check className="h-5 w-5 text-success" />}
                       {picked !== null && isPick && !isAns && <X className="h-5 w-5 text-destructive" />}
@@ -141,8 +356,16 @@ function QuizPage() {
               </div>
               {picked !== null && (
                 <div className="rise mt-6">
-                  <p className="rounded-2xl bg-muted p-4 text-sm"><span className="font-semibold">{picked === -1 ? "Time's up! " : picked === q.answer ? "Correct! " : "Not quite. "}</span>{q.explain}</p>
-                  <button onClick={next} className="mt-4 w-full rounded-full bg-primary py-3.5 font-semibold text-primary-foreground transition hover:scale-[1.02]">
+                  <p className="rounded-2xl bg-muted p-4 text-sm">
+                    <span className="font-semibold">
+                      {picked === -1 ? "Time's up! " : picked === q.answer ? "Correct! " : "Not quite. "}
+                    </span>
+                    {q.explain}
+                  </p>
+                  <button
+                    onClick={next}
+                    className="mt-4 w-full rounded-full bg-primary py-3.5 font-semibold text-primary-foreground transition hover:scale-[1.02]"
+                  >
                     {idx + 1 >= qs.length ? "See results" : "Next question"}
                   </button>
                 </div>
@@ -151,39 +374,142 @@ function QuizPage() {
           </div>
         )}
 
-        {phase === "done" && (() => {
-          const score = answers.filter((a, i) => a === qs[i]?.answer).length;
-          const pct = Math.round((score / qs.length) * 100);
-          const g = grade(pct);
-          return (
-            <div className="pop mt-8 rounded-3xl border border-border bg-card/80 p-8 text-center backdrop-blur">
-              <Trophy className="mx-auto h-14 w-14 text-primary" />
-              <h1 className="mt-4 text-3xl font-bold">{g.label}!</h1>
-              <div className="relative mx-auto mt-6 grid h-40 w-40 place-items-center rounded-full" style={{ background: `conic-gradient(var(--primary) ${pct * 3.6}deg, var(--muted) 0)` }}>
-                <div className="grid h-32 w-32 place-items-center rounded-full bg-card">
-                  <div><div className="font-display text-4xl font-bold text-gradient">{pct}%</div><div className="text-xs text-muted-foreground">Grade {g.tag}</div></div>
+        {phase === "done" &&
+          (() => {
+            const score = answers.filter((a, i) => a === qs[i]?.answer).length;
+            const pct = Math.round((score / qs.length) * 100);
+            const g = grade(pct);
+            const earnedXP = isPracticeMode ? 0 : score * 10 + (score === qs.length ? 50 : 0);
+            const missedQuestions = qs.filter((x, i) => answers[i] !== x.answer);
+            const displayedQuestions =
+              reviewFilter === "mistakes"
+                ? qs.map((x, i) => ({ x, i })).filter(({ x, i }) => answers[i] !== x.answer)
+                : qs.map((x, i) => ({ x, i }));
+
+            return (
+              <div className="pop mt-8 rounded-3xl border border-border bg-card/80 p-8 text-center backdrop-blur">
+                <Trophy className="mx-auto h-14 w-14 text-primary" />
+                <h1 className="mt-4 text-3xl font-bold">{g.label}!</h1>
+
+                {!isPracticeMode && (
+                  <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-3.5 py-1 text-xs font-semibold text-primary">
+                    <Sparkles className="h-3.5 w-3.5" /> +{earnedXP} XP Earned
+                  </div>
+                )}
+
+                <div
+                  className="relative mx-auto mt-6 grid h-40 w-40 place-items-center rounded-full"
+                  style={{ background: `conic-gradient(var(--primary) ${pct * 3.6}deg, var(--muted) 0)` }}
+                >
+                  <div className="grid h-32 w-32 place-items-center rounded-full bg-card">
+                    <div>
+                      <div className="font-display text-4xl font-bold text-gradient">{pct}%</div>
+                      <div className="text-xs text-muted-foreground">Grade {g.tag}</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-6 grid grid-cols-3 gap-3 text-sm">
+                  <div className="rounded-2xl bg-muted p-3">
+                    <div className="text-xl font-bold text-success">{score}</div>Correct
+                  </div>
+                  <div className="rounded-2xl bg-muted p-3">
+                    <div className="text-xl font-bold text-destructive">{qs.length - score}</div>Wrong
+                  </div>
+                  <div className="rounded-2xl bg-muted p-3">
+                    <div className="text-xl font-bold">{elapsed}s</div>Time
+                  </div>
+                </div>
+
+                {/* Practice Mistakes Banner (if any wrong answers) */}
+                {missedQuestions.length > 0 && (
+                  <div className="mt-6 flex flex-col items-center justify-between gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-left sm:flex-row">
+                    <div>
+                      <div className="text-sm font-semibold text-amber-300">
+                        {missedQuestions.length} {missedQuestions.length === 1 ? "mistake" : "mistakes"} to master
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        Retry only the questions you missed to lock them in.
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => start(missedQuestions)}
+                      className="shrink-0 rounded-full bg-amber-400 px-4 py-2 text-xs font-bold text-black transition hover:opacity-90"
+                    >
+                      Practice Mistakes →
+                    </button>
+                  </div>
+                )}
+
+                {/* Answer Breakdown with Filter Tabs */}
+                <div className="mt-8">
+                  {missedQuestions.length > 0 && (
+                    <div className="mb-3 flex items-center justify-between">
+                      <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Answer Review
+                      </span>
+                      <div className="flex gap-1 rounded-full border border-border bg-muted/50 p-1 text-xs">
+                        <button
+                          onClick={() => setReviewFilter("all")}
+                          className={`rounded-full px-3 py-1 font-medium transition ${
+                            reviewFilter === "all" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"
+                          }`}
+                        >
+                          All ({qs.length})
+                        </button>
+                        <button
+                          onClick={() => setReviewFilter("mistakes")}
+                          className={`rounded-full px-3 py-1 font-medium transition ${
+                            reviewFilter === "mistakes" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"
+                          }`}
+                        >
+                          Mistakes ({missedQuestions.length})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2 text-left">
+                    {displayedQuestions.map(({ x, i }) => (
+                      <div key={i} className="flex gap-2 rounded-xl border border-border p-3 text-sm">
+                        {answers[i] === x.answer ? (
+                          <Check className="h-4 w-4 shrink-0 text-success" />
+                        ) : (
+                          <X className="h-4 w-4 shrink-0 text-destructive" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-medium">{x.q}</div>
+                          <div className="text-muted-foreground">Answer: {x.options[x.answer]}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Action Buttons: Retry, Share, More Subjects */}
+                <div className="mt-8 grid grid-cols-3 gap-3">
+                  <button
+                    onClick={() => setPhase("setup")}
+                    className="flex items-center justify-center gap-2 rounded-full border border-border py-3 text-sm font-semibold hover:border-primary"
+                  >
+                    <RotateCcw className="h-4 w-4" /> Retry
+                  </button>
+                  <button
+                    onClick={() => shareScore(score, qs.length, pct)}
+                    className="flex items-center justify-center gap-2 rounded-full border border-primary/40 bg-primary/10 py-3 text-sm font-semibold text-primary transition hover:bg-primary/20"
+                  >
+                    <Share2 className="h-4 w-4" /> {copied ? "Copied!" : "Share"}
+                  </button>
+                  <Link
+                    to="/"
+                    className="flex items-center justify-center rounded-full bg-primary py-3 text-sm font-semibold text-primary-foreground"
+                  >
+                    Subjects
+                  </Link>
                 </div>
               </div>
-              <div className="mt-6 grid grid-cols-3 gap-3 text-sm">
-                <div className="rounded-2xl bg-muted p-3"><div className="text-xl font-bold text-success">{score}</div>Correct</div>
-                <div className="rounded-2xl bg-muted p-3"><div className="text-xl font-bold text-destructive">{qs.length - score}</div>Wrong</div>
-                <div className="rounded-2xl bg-muted p-3"><div className="text-xl font-bold">{elapsed}s</div>Time</div>
-              </div>
-              <div className="mt-8 space-y-2 text-left">
-                {qs.map((x, i) => (
-                  <div key={i} className="flex gap-2 rounded-xl border border-border p-3 text-sm">
-                    {answers[i] === x.answer ? <Check className="h-4 w-4 shrink-0 text-success" /> : <X className="h-4 w-4 shrink-0 text-destructive" />}
-                    <div className="min-w-0"><div className="font-medium">{x.q}</div><div className="text-muted-foreground">Answer: {x.options[x.answer]}</div></div>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-8 grid grid-cols-2 gap-3">
-                <button onClick={() => setPhase("setup")} className="flex items-center justify-center gap-2 rounded-full border border-border py-3 font-semibold hover:border-primary"><RotateCcw className="h-4 w-4" /> Retry</button>
-                <Link to="/" className="rounded-full bg-primary py-3 font-semibold text-primary-foreground">More subjects</Link>
-              </div>
-            </div>
-          );
-        })()}
+            );
+          })()}
       </div>
     </div>
   );
