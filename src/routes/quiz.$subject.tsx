@@ -2,14 +2,17 @@ import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowRight,
   Bookmark,
   Check,
   Clock,
+  Download,
   Flame,
   RotateCcw,
   Share2,
   Skull,
   Sparkles,
+  Swords,
   Trophy,
   Volume2,
   VolumeX,
@@ -19,15 +22,22 @@ import { DIFFICULTY, SUBJECTS, getSubject, shuffle, type Difficulty, type Questi
 import { grade, saveAttempt } from "@/lib/history";
 import { isBookmarked, loadBookmarks, toggleBookmark } from "@/lib/bookmarks";
 import { loadProfile, updateBestSurvival } from "@/lib/profile";
+import { downloadQuizCertificate } from "@/lib/certificate";
 import { SubjectIcon } from "@/components/SubjectIcon";
 
 export const Route = createFileRoute("/quiz/$subject")({
   loader: ({ params }) => {
-    if (params.subject === "ai-custom" || params.subject === "saved" || params.subject === "sudden-death") {
+    if (
+      params.subject === "ai-custom" ||
+      params.subject === "saved" ||
+      params.subject === "sudden-death" ||
+      params.subject === "battle-1v1"
+    ) {
       const titles: Record<string, string> = {
         "ai-custom": "AI Custom Quiz",
         saved: "Saved Questions",
         "sudden-death": "Sudden Death",
+        "battle-1v1": "1v1 Pass & Play",
       };
       return { id: params.subject, name: titles[params.subject] ?? "Quiz" };
     }
@@ -52,7 +62,7 @@ export const Route = createFileRoute("/quiz/$subject")({
   component: QuizPage,
 });
 
-type Phase = "setup" | "play" | "done";
+type Phase = "setup" | "play" | "handoff" | "done";
 
 function playTone(type: "correct" | "wrong" | "win", muted: boolean) {
   if (muted || typeof window === "undefined") return;
@@ -103,10 +113,19 @@ function QuizPage() {
   const isAI = id === "ai-custom";
   const isSaved = id === "saved";
   const isSuddenDeath = id === "sudden-death";
-  const baseSubject = !isAI && !isSaved && !isSuddenDeath ? getSubject(id)! : null;
+  const isBattle = id === "battle-1v1";
+  const baseSubject = !isAI && !isSaved && !isSuddenDeath && !isBattle ? getSubject(id)! : null;
 
   const [customTitle, setCustomTitle] = useState(
-    isAI ? "AI Custom Quiz" : isSaved ? "Saved Questions" : isSuddenDeath ? "Sudden Death" : baseSubject?.name ?? ""
+    isAI
+      ? "AI Custom Quiz"
+      : isSaved
+        ? "Saved Questions"
+        : isSuddenDeath
+          ? "Sudden Death"
+          : isBattle
+            ? "1v1 Pass & Play"
+            : baseSubject?.name ?? ""
   );
   const [phase, setPhase] = useState<Phase>("setup");
   const [level, setLevel] = useState<Difficulty>("medium");
@@ -117,6 +136,13 @@ function QuizPage() {
   const [left, setLeft] = useState(0);
   const startRef = useRef(0);
   const [elapsed, setElapsed] = useState(0);
+
+  // 1v1 Battle State
+  const [p1Name, setP1Name] = useState("Player 1");
+  const [p2Name, setP2Name] = useState("Player 2");
+  const [battleTurn, setBattleTurn] = useState<1 | 2>(1);
+  const [p1Result, setP1Result] = useState<{ score: number; secs: number }>({ score: 0, secs: 0 });
+  const [p2Result, setP2Result] = useState<{ score: number; secs: number }>({ score: 0, secs: 0 });
 
   const [muted, setMuted] = useState(false);
   const [lifelineUsed, setLifelineUsed] = useState(false);
@@ -129,10 +155,9 @@ function QuizPage() {
   const [newSurvivalRecord, setNewSurvivalRecord] = useState(false);
 
   const cfg = DIFFICULTY[level];
-  const questionSeconds = isSuddenDeath ? 12 : cfg.seconds;
+  const questionSeconds = isSuddenDeath ? 12 : isBattle ? 15 : cfg.seconds;
   const q = qs[idx];
 
-  // Auto-start for AI, Saved, or Sudden Death modes
   useEffect(() => {
     if (isAI && typeof window !== "undefined") {
       const raw = sessionStorage.getItem("quizora_ai_quiz");
@@ -150,16 +175,29 @@ function QuizPage() {
     } else if (isSuddenDeath) {
       const allMixed = shuffle(SUBJECTS.flatMap((s) => s.questions));
       start(allMixed, false);
+    } else if (isBattle && typeof window !== "undefined") {
+      const raw = sessionStorage.getItem("quizora_battle_setup");
+      const parsed = raw
+        ? (JSON.parse(raw) as { p1: string; p2: string; subjectId: string })
+        : { p1: loadProfile().name, p2: "Player 2", subjectId: "all" };
+      setP1Name(parsed.p1 || "Player 1");
+      setP2Name(parsed.p2 || "Player 2");
+      setBattleTurn(1);
+      const pool =
+        parsed.subjectId === "all"
+          ? SUBJECTS.flatMap((s) => s.questions)
+          : getSubject(parsed.subjectId)?.questions ?? SUBJECTS.flatMap((s) => s.questions);
+      const subObj = parsed.subjectId === "all" ? null : getSubject(parsed.subjectId);
+      setCustomTitle(subObj ? `${subObj.name} 1v1` : "Mixed 1v1 Battle");
+      start(shuffle(pool).slice(0, 6), false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  // Sync bookmark star state when question changes
   useEffect(() => {
     if (q) setBookmarked(isBookmarked(q.q));
   }, [q]);
 
-  // Keyboard shortcuts: 1-4 / A-D to answer, Enter/Space for Next
   useEffect(() => {
     if (phase !== "play" || !q) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -193,7 +231,7 @@ function QuizPage() {
     setIdx(0);
     setPicked(null);
     setAnswers([]);
-    setLeft(isSuddenDeath ? 12 : cfg.seconds);
+    setLeft(isSuddenDeath ? 12 : isBattle ? 15 : cfg.seconds);
     setLifelineUsed(false);
     setHiddenOptions([]);
     setIsPracticeMode(practice);
@@ -201,6 +239,18 @@ function QuizPage() {
     setCopied(false);
     setShowConfetti(false);
     setNewSurvivalRecord(false);
+    startRef.current = Date.now();
+    setPhase("play");
+  }
+
+  function startPlayerTwoTurn() {
+    setBattleTurn(2);
+    setIdx(0);
+    setPicked(null);
+    setAnswers([]);
+    setLeft(15);
+    setLifelineUsed(false);
+    setHiddenOptions([]);
     startRef.current = Date.now();
     setPhase("play");
   }
@@ -228,6 +278,20 @@ function QuizPage() {
     const secs = Math.round((Date.now() - startRef.current) / 1000);
     const pct = totalCount > 0 ? Math.round((score / totalCount) * 100) : 0;
     setElapsed(secs);
+
+    if (isBattle) {
+      if (battleTurn === 1) {
+        setP1Result({ score, secs });
+        setPhase("handoff");
+        return;
+      } else {
+        setP2Result({ score, secs });
+        playTone("win", muted);
+        setShowConfetti(true);
+        setPhase("done");
+        return;
+      }
+    }
 
     if (isSuddenDeath) {
       const isRecord = updateBestSurvival(score);
@@ -324,7 +388,6 @@ function QuizPage() {
 
   return (
     <div className="relative min-h-screen overflow-hidden px-6 py-8">
-      {/* Confetti Celebration */}
       {showConfetti &&
         Array.from({ length: 32 }).map((_, i) => (
           <div
@@ -354,6 +417,29 @@ function QuizPage() {
             <span>{muted ? "Muted" : "Sound On"}</span>
           </button>
         </div>
+
+        {/* 1v1 Device Handoff Screen */}
+        {phase === "handoff" && (
+          <div className="pop mt-10 rounded-3xl border border-cyan-400/40 bg-card/85 p-8 text-center backdrop-blur">
+            <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-cyan-400/15 text-cyan-400">
+              <Swords className="h-8 w-8" />
+            </div>
+            <p className="mt-4 text-xs font-bold uppercase tracking-wider text-cyan-400">Round 1 Complete</p>
+            <h1 className="mt-2 text-3xl font-bold">
+              {p1Name} scored {p1Result.score}/{qs.length}!
+            </h1>
+            <p className="mt-3 text-sm text-muted-foreground">
+              Pass the device to <span className="font-bold text-foreground">{p2Name}</span> — same {qs.length} questions,
+              can they beat {p1Name}&apos;s score?
+            </p>
+            <button
+              onClick={startPlayerTwoTurn}
+              className="mt-8 inline-flex w-full items-center justify-center gap-2 rounded-full bg-cyan-400 py-4 font-bold text-black transition hover:scale-[1.02]"
+            >
+              Start {p2Name}&apos;s Turn <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
 
         {phase === "setup" && baseSubject && (
           <div className="pop mt-8 rounded-3xl border border-border bg-card/80 p-8 text-center backdrop-blur">
@@ -392,6 +478,11 @@ function QuizPage() {
           <div className="mt-8">
             <div className="flex items-center justify-between gap-2 text-sm">
               <div className="flex items-center gap-2">
+                {isBattle && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-cyan-400/15 px-3 py-1 text-xs font-bold text-cyan-400">
+                    <Swords className="h-3.5 w-3.5" /> {battleTurn === 1 ? p1Name : p2Name}
+                  </span>
+                )}
                 {isSuddenDeath ? (
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-3 py-1 text-xs font-bold text-rose-400">
                     <Skull className="h-3.5 w-3.5" /> Sudden Death · Streak: {currentSurvivalStreak}
@@ -401,18 +492,12 @@ function QuizPage() {
                     Question {idx + 1} / {qs.length}
                   </span>
                 )}
-                {isPracticeMode && (
-                  <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-medium text-amber-400">
-                    Practice Mode
-                  </span>
-                )}
               </div>
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handleBookmark}
-                  title={bookmarked ? "Remove bookmark" : "Save question for later"}
                   className={`flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold transition ${
                     bookmarked
                       ? "border-amber-400/50 bg-amber-400/15 text-amber-400"
@@ -460,12 +545,7 @@ function QuizPage() {
               />
             </div>
 
-            <div
-              key={idx}
-              className={`rise mt-6 rounded-3xl border bg-card/80 p-6 backdrop-blur sm:p-8 ${
-                isSuddenDeath ? "border-rose-500/30" : "border-border"
-              }`}
-            >
+            <div key={`${battleTurn}-${idx}`} className="rise mt-6 rounded-3xl border border-border bg-card/80 p-6 backdrop-blur sm:p-8">
               <h2 className="text-2xl font-bold leading-snug">{q.q}</h2>
               <div className="mt-6 grid gap-3">
                 {q.options.map((o, i) => {
@@ -518,32 +598,97 @@ function QuizPage() {
                     {isSuddenDeath && picked !== q.answer
                       ? "Game Over — See Streak"
                       : idx + 1 >= qs.length
-                        ? "See results"
+                        ? isBattle && battleTurn === 1
+                          ? `Finish ${p1Name}'s Turn`
+                          : "See results"
                         : "Next question (Enter ↵)"}
                   </button>
                 </div>
               )}
-              <p className="mt-4 hidden text-center text-xs text-muted-foreground sm:block">
-                Tip: Press A–D or 1–4 to answer, Enter for next
-              </p>
             </div>
           </div>
         )}
 
+        {/* 1v1 Battle Final Winner Screen */}
         {phase === "done" &&
+          isBattle &&
+          (() => {
+            const p1Wins =
+              p1Result.score > p2Result.score || (p1Result.score === p2Result.score && p1Result.secs < p2Result.secs);
+            const isTie = p1Result.score === p2Result.score && p1Result.secs === p2Result.secs;
+            const winnerName = isTie ? "It's a Tie!" : `${p1Wins ? p1Name : p2Name} Wins!`;
+
+            return (
+              <div className="pop mt-8 rounded-3xl border border-cyan-400/40 bg-card/85 p-8 text-center backdrop-blur">
+                <Trophy className="mx-auto h-14 w-14 text-amber-400" />
+                <p className="mt-3 text-xs font-bold uppercase tracking-wider text-cyan-400">1v1 Battle Results</p>
+                <h1 className="mt-1 text-3xl font-bold">{winnerName}</h1>
+
+                <div className="mt-6 grid grid-cols-2 gap-4">
+                  <div
+                    className={`rounded-2xl border p-5 ${
+                      !isTie && p1Wins ? "border-primary bg-primary/10" : "border-border bg-muted/40"
+                    }`}
+                  >
+                    <div className="text-sm font-bold">{p1Name}</div>
+                    <div className="mt-2 font-display text-3xl font-bold text-primary">
+                      {p1Result.score}/{qs.length}
+                    </div>
+                    <div className="mt-1 text-xs text-muted-foreground">{p1Result.secs}s</div>
+                  </div>
+                  <div
+                    className={`rounded-2xl border p-5 ${
+                      !isTie && !p1Wins ? "border-cyan-400 bg-cyan-400/10" : "border-border bg-muted/40"
+                    }`}
+                  >
+                    <div className="text-sm font-bold">{p2Name}</div>
+                    <div className="mt-2 font-display text-3xl font-bold text-cyan-400">
+                      {p2Result.score}/{qs.length}
+                    </div>
+                    <div className="mt-1 text-xs text-muted-foreground">{p2Result.secs}s</div>
+                  </div>
+                </div>
+
+                <div className="mt-8 grid grid-cols-2 gap-3">
+                  <button
+                    onClick={() => {
+                      setBattleTurn(1);
+                      start(shuffle(SUBJECTS.flatMap((s) => s.questions)).slice(0, 6), false);
+                    }}
+                    className="flex items-center justify-center gap-2 rounded-full border border-border py-3 text-sm font-semibold hover:border-primary"
+                  >
+                    <RotateCcw className="h-4 w-4" /> Rematch
+                  </button>
+                  <Link
+                    to="/"
+                    className="flex items-center justify-center rounded-full bg-primary py-3 text-sm font-semibold text-primary-foreground"
+                  >
+                    Home
+                  </Link>
+                </div>
+              </div>
+            );
+          })()}
+
+        {/* Standard / Sudden Death Results Screen */}
+        {phase === "done" &&
+          !isBattle &&
           (() => {
             const score = answers.filter((a, i) => a === qs[i]?.answer).length;
             const totalAnswered = isSuddenDeath ? answers.length : qs.length;
             const pct = totalAnswered > 0 ? Math.round((score / totalAnswered) * 100) : 0;
             const g = grade(pct);
             const earnedXP = isPracticeMode ? 0 : score * 10 + (!isSuddenDeath && score === qs.length ? 50 : 0);
-            const bestSurvival = loadProfile().bestSurvival;
+            const player = loadProfile();
+            const bestSurvival = player.bestSurvival;
             const reviewedQuestions = qs.slice(0, totalAnswered);
             const missedQuestions = reviewedQuestions.filter((x, i) => answers[i] !== x.answer);
             const displayedQuestions =
               reviewFilter === "mistakes"
                 ? reviewedQuestions.map((x, i) => ({ x, i })).filter(({ x, i }) => answers[i] !== x.answer)
                 : reviewedQuestions.map((x, i) => ({ x, i }));
+
+            const eligibleForCertificate = !isSuddenDeath && !isPracticeMode && pct >= 80;
 
             return (
               <div className="pop mt-8 rounded-3xl border border-border bg-card/80 p-8 text-center backdrop-blur">
@@ -567,6 +712,27 @@ function QuizPage() {
                       </div>
                     )}
                   </>
+                )}
+
+                {/* Downloadable Certificate Banner on 80%+ */}
+                {eligibleForCertificate && (
+                  <div className="mt-5">
+                    <button
+                      onClick={() =>
+                        downloadQuizCertificate({
+                          playerName: player.name,
+                          subjectName: customTitle || baseSubject?.name || "General Knowledge",
+                          score,
+                          total: qs.length,
+                          pct,
+                          difficulty: cfg.label,
+                        })
+                      }
+                      className="inline-flex items-center gap-2 rounded-full bg-gradient-hero px-5 py-2.5 text-xs font-bold text-primary-foreground shadow-glow transition hover:scale-105"
+                    >
+                      <Download className="h-4 w-4" /> Download PNG Certificate
+                    </button>
+                  </div>
                 )}
 
                 <div
