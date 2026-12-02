@@ -1,4 +1,8 @@
+import { deleteCloudHistory, syncCloudHistory, updateCloudHistory } from "./cloud";
+import { loadProfile } from "./profile";
+
 export type Attempt = {
+  id: string;
   subjectId: string;
   subjectName: string;
   difficulty: string;
@@ -7,37 +11,77 @@ export type Attempt = {
   seconds: number;
   date: number;
 };
-const KEY = "quizora-history";
+
+const KEY = "quizora_history_v1";
 
 export function loadHistory(): Attempt[] {
   if (typeof window === "undefined") return [];
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? "[]") as Attempt[];
+    const raw = localStorage.getItem(KEY);
+    return raw ? (JSON.parse(raw) as Attempt[]) : [];
   } catch {
     return [];
   }
 }
-export function saveAttempt(a: Attempt) {
-  const all = [a, ...loadHistory()].slice(0, 50);
-  localStorage.setItem(KEY, JSON.stringify(all));
+
+export function saveAttempt(a: Omit<Attempt, "id">): Attempt[] {
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const entry: Attempt = { id, ...a };
+  const list = [entry, ...loadHistory()];
+  localStorage.setItem(KEY, JSON.stringify(list));
+
+  const profile = loadProfile();
+  void syncCloudHistory({
+    id: entry.id,
+    player_id: profile.id,
+    subject_id: entry.subjectId,
+    subject_name: entry.subjectName,
+    difficulty: entry.difficulty,
+    score: entry.score,
+    total: entry.total,
+    seconds: entry.seconds,
+    date: entry.date,
+  });
+
+  return list;
 }
-export function deleteAttempt(date: number) {
-  const updated = loadHistory().filter((item) => item.date !== date);
-  localStorage.setItem(KEY, JSON.stringify(updated));
-  return updated;
+
+export function updateAttempt(
+  id: string,
+  patch: Partial<Pick<Attempt, "subjectName" | "score" | "difficulty">>
+): Attempt[] {
+  const list = loadHistory().map((item) => {
+    if (item.id !== id) return item;
+    const nextTotal = item.total;
+    const nextScore =
+      typeof patch.score === "number"
+        ? Math.max(0, Math.min(nextTotal, Math.round(patch.score)))
+        : item.score;
+    return {
+      ...item,
+      ...(patch.subjectName !== undefined ? { subjectName: patch.subjectName.trim() || item.subjectName } : {}),
+      ...(patch.difficulty !== undefined ? { difficulty: patch.difficulty } : {}),
+      score: nextScore,
+    };
+  });
+  localStorage.setItem(KEY, JSON.stringify(list));
+
+  void updateCloudHistory(id, {
+    ...(patch.subjectName !== undefined ? { subject_name: patch.subjectName.trim() } : {}),
+    ...(patch.score !== undefined ? { score: patch.score } : {}),
+    ...(patch.difficulty !== undefined ? { difficulty: patch.difficulty } : {}),
+  });
+
+  return list;
 }
-export function updateAttempt(date: number, updates: Partial<Attempt>) {
-  const updated = loadHistory().map((item) => (item.date === date ? { ...item, ...updates } : item));
-  localStorage.setItem(KEY, JSON.stringify(updated));
-  return updated;
+
+export function deleteAttempt(id: string): Attempt[] {
+  const list = loadHistory().filter((item) => item.id !== id);
+  localStorage.setItem(KEY, JSON.stringify(list));
+  void deleteCloudHistory(id);
+  return list;
 }
+
 export function clearHistory() {
   localStorage.removeItem(KEY);
-}
-export function grade(pct: number) {
-  if (pct >= 90) return { label: "Outstanding", tag: "A+" };
-  if (pct >= 75) return { label: "Great job", tag: "A" };
-  if (pct >= 60) return { label: "Good effort", tag: "B" };
-  if (pct >= 40) return { label: "Keep practising", tag: "C" };
-  return { label: "Try again", tag: "D" };
 }
