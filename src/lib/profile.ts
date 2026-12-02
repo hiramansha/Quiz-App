@@ -1,41 +1,53 @@
-export interface PlayerProfile {
+export type PlayerProfile = {
+  id: string;
   name: string;
   avatar: string;
   bestSurvival: number;
+};
+
+const KEY = "quizora_profile_v1";
+
+export const AVATARS = ["👑", "🚀", "🧠", "⚡", "🦊", "🐼", "🦁", "🎯"];
+
+function generatePlayerId() {
+  return `player-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
-
-const PROFILE_KEY = "quizora_player_profile_v1";
-
-export const AVATARS = ["🦊", "🚀", "🧠", "👑", "⚡", "🐯", "🦄", "🎯"];
 
 export function loadProfile(): PlayerProfile {
   if (typeof window === "undefined") {
-    return { name: "Hira", avatar: "👑", bestSurvival: 0 };
+    return { id: "server", name: "Hira", avatar: "👑", bestSurvival: 0 };
   }
   try {
-    const raw = localStorage.getItem(PROFILE_KEY);
-    if (!raw) return { name: "Hira", avatar: "👑", bestSurvival: 0 };
-    const parsed = JSON.parse(raw) as Partial<PlayerProfile>;
-    return {
-      name: parsed.name || "Hira",
-      avatar: parsed.avatar || "👑",
-      bestSurvival: typeof parsed.bestSurvival === "number" ? parsed.bestSurvival : 0,
-    };
-  } catch {
-    return { name: "Hira", avatar: "👑", bestSurvival: 0 };
-  }
+    const raw = localStorage.getItem(KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (!parsed.id) {
+        parsed.id = generatePlayerId();
+        localStorage.setItem(KEY, JSON.stringify(parsed));
+      }
+      return {
+        id: parsed.id,
+        name: parsed.name || "Hira",
+        avatar: parsed.avatar || "👑",
+        bestSurvival: Number(parsed.bestSurvival) || 0,
+      };
+    }
+  } catch {}
+  const initial: PlayerProfile = { id: generatePlayerId(), name: "Hira", avatar: "👑", bestSurvival: 0 };
+  saveProfile(initial);
+  return initial;
 }
 
 export function saveProfile(profile: PlayerProfile) {
   if (typeof window === "undefined") return;
-  localStorage.setItem(PROFILE_KEY, JSON.stringify(profile));
+  localStorage.setItem(KEY, JSON.stringify(profile));
 }
 
-export function updateBestSurvival(streak: number): boolean {
+export function updateBestSurvival(streak: number): number {
   const current = loadProfile();
   if (streak > current.bestSurvival) {
     saveProfile({ ...current, bestSurvival: streak });
-    return true;
+    return streak;
   }
-  return false;
+  return current.bestSurvival;
 }
