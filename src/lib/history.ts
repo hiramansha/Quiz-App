@@ -14,6 +14,18 @@ export type Attempt = {
 
 const KEY = "quizora_history_v1";
 
+export function grade(score: number, total: number): {
+  label: string;
+  color: string;
+  emoji: string;
+} {
+  const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+  if (pct >= 90) return { label: "Outstanding!", color: "text-emerald-600", emoji: "🏆" };
+  if (pct >= 75) return { label: "Great Job!", color: "text-indigo-600", emoji: "🌟" };
+  if (pct >= 50) return { label: "Good Effort", color: "text-amber-600", emoji: "👍" };
+  return { label: "Keep Practicing", color: "text-rose-600", emoji: "💪" };
+}
+
 export function loadHistory(): Attempt[] {
   if (typeof window === "undefined") return [];
   try {
