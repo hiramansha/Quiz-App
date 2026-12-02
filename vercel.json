@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/cloud/:path*",
+      "destination": "https://quiz-app.23-st-028.workers.dev/:path*"
+    }
+  ]
+}
