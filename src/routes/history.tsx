@@ -10,16 +10,18 @@ import {
   Clock,
   Crown,
   Flame,
+  Pencil,
   Sparkles,
   Swords,
   Target,
   Trash2,
   TrendingDown,
   Trophy,
+  X,
   Zap,
 } from "lucide-react";
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { clearHistory, loadHistory, type Attempt } from "@/lib/history";
+import { clearHistory, deleteAttempt, loadHistory, updateAttempt, type Attempt } from "@/lib/history";
 import { loadBookmarks, toggleBookmark, type BookmarkedQuestion } from "@/lib/bookmarks";
 import { SUBJECTS } from "@/lib/questions";
 
@@ -41,6 +43,12 @@ function HistoryPage() {
   const [items, setItems] = useState<Attempt[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkedQuestion[]>([]);
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
+
+  // Edit Attempt Modal State
+  const [editingItem, setEditingItem] = useState<Attempt | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editScore, setEditScore] = useState(0);
+  const [editDifficulty, setEditDifficulty] = useState("");
 
   useEffect(() => {
     setItems(loadHistory());
@@ -166,6 +174,38 @@ function HistoryPage() {
     setBookmarks(loadBookmarks());
   }
 
+  function handleDeleteOne(date: number) {
+    if (window.confirm("Delete this record?")) {
+      const updated = deleteAttempt(date);
+      setItems(updated);
+    }
+  }
+
+  function openEditModal(item: Attempt) {
+    setEditingItem(item);
+    setEditTitle(item.subjectName.replace(/^⚔️\s*/, ""));
+    setEditScore(item.score);
+    setEditDifficulty(item.difficulty);
+  }
+
+  function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingItem) return;
+    const isBattle = editingItem.subjectId === "battle-1v1";
+    const formattedName = isBattle
+      ? `⚔️ ${editTitle.trim() || "1v1 Battle"}`
+      : editTitle.trim() || editingItem.subjectName;
+    const safeScore = Math.min(editingItem.total, Math.max(0, Number(editScore) || 0));
+
+    const updated = updateAttempt(editingItem.date, {
+      subjectName: formattedName,
+      score: safeScore,
+      difficulty: editDifficulty.trim() || editingItem.difficulty,
+    });
+    setItems(updated);
+    setEditingItem(null);
+  }
+
   return (
     <div className="relative min-h-screen overflow-hidden">
       <div className="blob left-[-10%] top-[-10%] h-80 w-80 bg-secondary" />
@@ -187,7 +227,7 @@ function HistoryPage() {
               }}
               className="flex items-center gap-1.5 rounded-full border border-destructive/30 bg-destructive/10 px-3.5 py-1.5 text-xs font-medium text-destructive transition hover:bg-destructive/20"
             >
-              <Trash2 className="h-3.5 w-3.5" /> Clear History
+              <Trash2 className="h-3.5 w-3.5" /> Clear All
             </button>
           )}
         </div>
@@ -320,11 +360,27 @@ function HistoryPage() {
                             </span>
                           </div>
                         </div>
-                        <div className="shrink-0 rounded-xl bg-cyan-400/15 px-3 py-1.5 text-center">
-                          <div className="font-display text-sm font-bold text-cyan-400">
-                            {b.score}/{b.total}
+                        <div className="flex shrink-0 items-center gap-2">
+                          <div className="rounded-xl bg-cyan-400/15 px-3 py-1.5 text-center">
+                            <div className="font-display text-sm font-bold text-cyan-400">
+                              {b.score}/{b.total}
+                            </div>
+                            <div className="text-[10px] uppercase text-muted-foreground">Top Score</div>
                           </div>
-                          <div className="text-[10px] uppercase text-muted-foreground">Top Score</div>
+                          <button
+                            onClick={() => openEditModal(b)}
+                            title="Edit battle record"
+                            className="rounded-full p-1.5 text-muted-foreground transition hover:bg-cyan-400/15 hover:text-cyan-400"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteOne(b.date)}
+                            title="Delete battle record"
+                            className="rounded-full p-1.5 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         </div>
                       </div>
                     );
@@ -415,7 +471,7 @@ function HistoryPage() {
               </div>
             </section>
 
-            {/* Recent Solo Attempts with Subject Filter */}
+            {/* Recent Solo Attempts with Subject Filter + Individual Edit/Delete */}
             {soloItems.length > 0 && (
               <section className="mt-10">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -456,7 +512,7 @@ function HistoryPage() {
                     return (
                       <li
                         key={`${a.date}-${i}`}
-                        className="rise grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-2xl border border-border bg-card/80 p-4 backdrop-blur"
+                        className="rise flex items-center justify-between gap-4 rounded-2xl border border-border bg-card/80 p-4 backdrop-blur"
                         style={{ animationDelay: `${i * 0.04}s` }}
                       >
                         <div className="min-w-0">
@@ -466,7 +522,7 @@ function HistoryPage() {
                               {a.difficulty}
                             </span>
                           </div>
-                          <div className="mt-1 flex items-center gap-3 text-xs text-muted-foreground">
+                          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                             <span>{new Date(a.date).toLocaleString()}</span>
                             <span className="flex items-center gap-1">
                               <Clock className="h-3 w-3" /> {a.seconds}s
@@ -476,8 +532,25 @@ function HistoryPage() {
                             </span>
                           </div>
                         </div>
-                        <div className={`font-display text-2xl font-bold ${pct >= 60 ? "text-success" : "text-secondary"}`}>
-                          {pct}%
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          <div className={`mr-1 font-display text-2xl font-bold ${pct >= 60 ? "text-success" : "text-secondary"}`}>
+                            {pct}%
+                          </div>
+                          <button
+                            onClick={() => openEditModal(a)}
+                            title="Edit attempt"
+                            className="rounded-full p-2 text-muted-foreground transition hover:bg-primary/15 hover:text-primary"
+                          >
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteOne(a.date)}
+                            title="Delete attempt"
+                            className="rounded-full p-2 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
                         </div>
                       </li>
                     );
@@ -488,6 +561,69 @@ function HistoryPage() {
           </>
         )}
       </div>
+
+      {/* Edit Single Record Modal */}
+      {editingItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="pop w-full max-w-sm rounded-3xl border border-border bg-card p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-xl font-bold">Edit Record</h3>
+              <button
+                onClick={() => setEditingItem(null)}
+                className="rounded-full p-1 text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEdit} className="mt-4 space-y-4">
+              <div>
+                <label className="text-xs font-semibold uppercase text-muted-foreground">Title / Subject</label>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold uppercase text-muted-foreground">
+                    Score (Max {editingItem.total})
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={editingItem.total}
+                    required
+                    value={editScore}
+                    onChange={(e) => setEditScore(Number(e.target.value))}
+                    className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold uppercase text-muted-foreground">Difficulty / Mode</label>
+                  <input
+                    type="text"
+                    required
+                    value={editDifficulty}
+                    onChange={(e) => setEditDifficulty(e.target.value)}
+                    className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full rounded-full bg-primary py-3 font-semibold text-primary-foreground shadow-glow transition hover:scale-[1.02]"
+              >
+                Save Changes
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
