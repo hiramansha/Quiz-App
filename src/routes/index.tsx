@@ -4,27 +4,41 @@ import {
   ArrowRight,
   Award,
   Bookmark,
+  Check,
   CheckCircle2,
   Crown,
   Flame,
   History,
   Loader2,
   Pencil,
+  Play,
+  Plus,
+  PlusCircle,
   Search,
+  Share2,
   Skull,
   Sparkles,
   Swords,
   Timer,
+  Trash2,
   Trophy,
   Wand2,
   X,
   Zap,
 } from "lucide-react";
-import { SUBJECTS, shuffle, type Difficulty } from "@/lib/questions";
+import { SUBJECTS, shuffle, type Difficulty, type Question } from "@/lib/questions";
 import { loadHistory, saveAttempt, type Attempt } from "@/lib/history";
 import { loadBookmarks } from "@/lib/bookmarks";
 import { generateAIQuiz } from "@/lib/ai-quiz";
 import { AVATARS, loadProfile, saveProfile, type PlayerProfile } from "@/lib/profile";
+import {
+  decodeQuizFromShareParam,
+  deleteCustomQuiz,
+  encodeQuizToShareParam,
+  loadCustomQuizzes,
+  saveCustomQuiz,
+  type CustomQuiz,
+} from "@/lib/custom-quizzes";
 import { SubjectIcon } from "@/components/SubjectIcon";
 
 export const Route = createFileRoute("/")({
@@ -98,6 +112,16 @@ function calculateGamification(history: Attempt[]) {
   return { xp, streak };
 }
 
+type DraftQuestion = {
+  q: string;
+  options: [string, string, string, string];
+  answer: 0 | 1 | 2 | 3;
+};
+
+function emptyDraftQuestion(): DraftQuestion {
+  return { q: "", options: ["", "", "", ""], answer: 0 };
+}
+
 function Index() {
   const navigate = useNavigate();
   const [history, setHistory] = useState<Attempt[]>([]);
@@ -105,6 +129,16 @@ function Index() {
   const [profile, setProfile] = useState<PlayerProfile>({ name: "Hira", avatar: "👑", bestSurvival: 0 });
   const [searchQuery, setSearchQuery] = useState("");
   const [filterTab, setFilterTab] = useState<"all" | "progress" | "mastered">("all");
+
+  // Custom Quizzes state
+  const [customQuizzes, setCustomQuizzes] = useState<CustomQuiz[]>([]);
+  const [builderOpen, setBuilderOpen] = useState(false);
+  const [builderTitle, setBuilderTitle] = useState("");
+  const [builderQuestions, setBuilderQuestions] = useState<DraftQuestion[]>([emptyDraftQuestion()]);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Shared Quiz Invite Banner (when opened via ?shared=...)
+  const [sharedInvite, setSharedInvite] = useState<Pick<CustomQuiz, "title" | "creator" | "questions"> | null>(null);
 
   // Profile Modal state
   const [profileOpen, setProfileOpen] = useState(false);
@@ -127,11 +161,20 @@ function Index() {
   useEffect(() => {
     setHistory(loadHistory());
     setSavedCount(loadBookmarks().length);
+    setCustomQuizzes(loadCustomQuizzes());
     const loaded = loadProfile();
     setProfile(loaded);
     setEditName(loaded.name);
     setEditAvatar(loaded.avatar);
     setP1Name(loaded.name);
+
+    // Check if opened via shared quiz URL (?shared=...)
+    const params = new URLSearchParams(window.location.search);
+    const sharedCode = params.get("shared");
+    if (sharedCode) {
+      const decoded = decodeQuizFromShareParam(sharedCode);
+      if (decoded) setSharedInvite(decoded);
+    }
   }, []);
 
   const best = history.length ? Math.max(...history.map((h) => Math.round((h.score / h.total) * 100))) : 0;
@@ -262,6 +305,75 @@ function Index() {
     }
   }
 
+  // Custom Quiz Builder Handlers
+  function updateDraftQuestion(idx: number, patch: Partial<DraftQuestion>) {
+    setBuilderQuestions((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
+  }
+
+  function updateDraftOption(qIdx: number, optIdx: number, val: string) {
+    setBuilderQuestions((prev) =>
+      prev.map((item, i) => {
+        if (i !== qIdx) return item;
+        const nextOpts = [...item.options] as [string, string, string, string];
+        nextOpts[optIdx] = val;
+        return { ...item, options: nextOpts };
+      })
+    );
+  }
+
+  function handleSaveCustomQuiz(e: React.FormEvent) {
+    e.preventDefault();
+    const formattedQuestions: Question[] = builderQuestions
+      .filter((item) => item.q.trim() && item.options.every((o) => o.trim()))
+      .map((item) => ({
+        q: item.q.trim(),
+        options: item.options.map((o) => o.trim()) as [string, string, string, string],
+        answer: item.answer,
+        explain: `Correct answer: ${item.options[item.answer].trim()}`,
+        difficulty: "medium",
+      }));
+
+    if (!formattedQuestions.length) return;
+
+    const newQuiz: CustomQuiz = {
+      id: `custom-${Date.now()}`,
+      title: builderTitle.trim() || "My Custom Quiz",
+      creator: profile.name,
+      questions: formattedQuestions,
+      createdAt: Date.now(),
+    };
+
+    const updated = saveCustomQuiz(newQuiz);
+    setCustomQuizzes(updated);
+    setBuilderTitle("");
+    setBuilderQuestions([emptyDraftQuestion()]);
+    setBuilderOpen(false);
+  }
+
+  function playCustomQuiz(quiz: Pick<CustomQuiz, "title" | "questions">) {
+    sessionStorage.setItem(
+      "quizora_ai_quiz",
+      JSON.stringify({
+        topic: quiz.title,
+        difficulty: "medium",
+        questions: quiz.questions,
+      })
+    );
+    navigate({ to: "/quiz/$subject", params: { subject: "ai-custom" } });
+  }
+
+  async function handleShareCustomQuiz(quiz: CustomQuiz) {
+    const code = encodeQuizToShareParam(quiz);
+    const shareUrl = `${window.location.origin}/?shared=${code}`;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedId(quiz.id);
+      setTimeout(() => setCopiedId(null), 2500);
+    } catch {
+      window.prompt("Copy this shareable quiz link:", shareUrl);
+    }
+  }
+
   return (
     <div className="relative min-h-screen overflow-hidden">
       <div className="blob left-[-10%] top-[-10%] h-96 w-96 bg-secondary" />
@@ -312,17 +424,50 @@ function Index() {
         </div>
       </header>
 
+      {/* Shared Quiz Invite Banner (when someone opens a shared link) */}
+      {sharedInvite && (
+        <div className="relative mx-auto max-w-4xl px-6 pt-2">
+          <div className="pop flex flex-col items-center justify-between gap-4 rounded-3xl border border-emerald-400/40 bg-emerald-500/15 p-5 backdrop-blur sm:flex-row">
+            <div>
+              <div className="text-xs font-bold uppercase tracking-wider text-emerald-300">
+                Shared Quiz Challenge by {sharedInvite.creator}
+              </div>
+              <div className="mt-1 text-lg font-bold">
+                {sharedInvite.title} ({sharedInvite.questions.length} Questions)
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => playCustomQuiz(sharedInvite)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-400 px-5 py-2.5 text-xs font-bold text-black transition hover:scale-105"
+              >
+                <Play className="h-3.5 w-3.5 fill-black" /> Play Shared Quiz
+              </button>
+              <button
+                onClick={() => {
+                  setSharedInvite(null);
+                  window.history.replaceState({}, "", "/");
+                }}
+                className="rounded-full p-2 text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Hero */}
       <section className="relative mx-auto max-w-6xl px-6 pb-10 pt-8 text-center">
         <p className="rise mx-auto inline-flex items-center gap-2 rounded-full border border-border bg-card/60 px-4 py-1.5 text-sm text-muted-foreground backdrop-blur">
-          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · AI Topics · 1v1 Battle · Sudden Death
+          <Sparkles className="h-4 w-4 text-primary" /> 80+ questions · AI Topics · Custom Quiz · 1v1 Battle
         </p>
         <h1 className="rise mt-6 text-5xl font-bold leading-tight tracking-tight [animation-delay:.1s] sm:text-7xl">
           Learn faster.<br />
           <span className="text-gradient">Quiz smarter.</span>
         </h1>
         <p className="rise mx-auto mt-5 max-w-xl text-lg text-muted-foreground [animation-delay:.2s]">
-          Pick a subject, challenge a friend in 1v1 Pass &amp; Play, or test your nerves in Sudden Death.
+          Pick a subject, build your own quiz to share with friends, or battle 1v1 on the same device.
         </p>
         <div className="rise mt-8 flex flex-wrap justify-center gap-3 [animation-delay:.3s]">
           <a
@@ -331,6 +476,13 @@ function Index() {
           >
             Start a quiz <ArrowRight className="h-4 w-4" />
           </a>
+
+          <button
+            onClick={() => setBuilderOpen(true)}
+            className="inline-flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-400/15 px-5 py-3.5 font-semibold text-emerald-300 backdrop-blur transition hover:scale-105 hover:border-emerald-400"
+          >
+            <PlusCircle className="h-4 w-4" /> Create Quiz
+          </button>
 
           <button
             onClick={() => setAiOpen(true)}
@@ -459,6 +611,76 @@ function Index() {
         </div>
       </section>
 
+      {/* My Custom Quizzes Section */}
+      {customQuizzes.length > 0 && (
+        <section className="relative mx-auto max-w-6xl px-6 pb-10">
+          <div className="mb-4 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <PlusCircle className="h-5 w-5 text-emerald-400" />
+              <h2 className="text-2xl font-bold">My Custom Quizzes ({customQuizzes.length})</h2>
+            </div>
+            <button
+              onClick={() => setBuilderOpen(true)}
+              className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-400/20"
+            >
+              + New Quiz
+            </button>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {customQuizzes.map((cq) => (
+              <div
+                key={cq.id}
+                className="flex flex-col justify-between rounded-3xl border border-emerald-400/30 bg-emerald-500/5 p-5 backdrop-blur"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-lg font-bold">{cq.title}</h3>
+                    <button
+                      onClick={() => {
+                        if (window.confirm("Delete this custom quiz?")) {
+                          setCustomQuizzes(deleteCustomQuiz(cq.id));
+                        }
+                      }}
+                      title="Delete quiz"
+                      className="rounded-full p-1.5 text-muted-foreground transition hover:bg-destructive/15 hover:text-destructive"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {cq.questions.length} Questions · By {cq.creator}
+                  </p>
+                </div>
+
+                <div className="mt-5 flex items-center gap-2">
+                  <button
+                    onClick={() => playCustomQuiz(cq)}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-emerald-400 py-2.5 text-xs font-bold text-black transition hover:opacity-90"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-black" /> Play
+                  </button>
+                  <button
+                    onClick={() => handleShareCustomQuiz(cq)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-card/80 px-4 py-2.5 text-xs font-semibold text-emerald-300 transition hover:border-emerald-400"
+                  >
+                    {copiedId === cq.id ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" /> Link Copied!
+                      </>
+                    ) : (
+                      <>
+                        <Share2 className="h-3.5 w-3.5" /> Share Link
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Subjects Grid */}
       <section id="subjects" className="relative mx-auto max-w-6xl px-6 pb-24 pt-4">
         <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
@@ -545,6 +767,116 @@ function Index() {
           })}
         </div>
       </section>
+
+      {/* Custom Quiz Builder Modal */}
+      {builderOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="pop max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-emerald-400/40 bg-card p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-display text-xl font-bold text-emerald-300">
+                <PlusCircle className="h-5 w-5" /> Custom Quiz Builder
+              </div>
+              <button onClick={() => setBuilderOpen(false)} className="rounded-full p-1 text-muted-foreground hover:text-foreground">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Create your own MCQs, save them to your dashboard, and share a playable link with friends!
+            </p>
+
+            <form onSubmit={handleSaveCustomQuiz} className="mt-4 space-y-5">
+              <div>
+                <label className="text-xs font-semibold uppercase text-muted-foreground">Quiz Title</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Python Basics Test, Friends Trivia..."
+                  value={builderTitle}
+                  onChange={(e) => setBuilderTitle(e.target.value)}
+                  className="mt-1.5 w-full rounded-2xl border border-border bg-background px-4 py-2.5 text-sm outline-none focus:border-emerald-400"
+                />
+              </div>
+
+              <div className="space-y-4">
+                {builderQuestions.map((bq, qIdx) => (
+                  <div key={qIdx} className="rounded-2xl border border-border bg-background/60 p-4">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-xs font-bold text-emerald-300">Question {qIdx + 1}</span>
+                      {builderQuestions.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setBuilderQuestions((prev) => prev.filter((_, i) => i !== qIdx))}
+                          className="text-xs text-destructive hover:underline"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    <input
+                      type="text"
+                      required
+                      placeholder="Enter your question..."
+                      value={bq.q}
+                      onChange={(e) => updateDraftQuestion(qIdx, { q: e.target.value })}
+                      className="w-full rounded-xl border border-border bg-card px-3.5 py-2 text-sm outline-none focus:border-emerald-400"
+                    />
+
+                    <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                      {bq.options.map((opt, optIdx) => (
+                        <div key={optIdx} className="flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name={`correct-${qIdx}`}
+                            checked={bq.answer === optIdx}
+                            onChange={() => updateDraftQuestion(qIdx, { answer: optIdx as 0 | 1 | 2 | 3 })}
+                            title="Mark as correct answer"
+                            className="h-4 w-4 accent-emerald-400"
+                          />
+                          <input
+                            type="text"
+                            required
+                            placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
+                            value={opt}
+                            onChange={(e) => updateDraftOption(qIdx, optIdx, e.target.value)}
+                            className={`w-full rounded-xl border px-3 py-1.5 text-xs outline-none ${
+                              bq.answer === optIdx
+                                ? "border-emerald-400/60 bg-emerald-400/10"
+                                : "border-border bg-card"
+                            }`}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <p className="mt-1.5 text-[11px] text-muted-foreground">
+                      Tip: Select the radio button next to the right option.
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {builderQuestions.length < 10 && (
+                  <button
+                    type="button"
+                    onClick={() => setBuilderQuestions((prev) => [...prev, emptyDraftQuestion()])}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-4 py-2 text-xs font-semibold hover:border-emerald-400"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Another Question
+                  </button>
+                )}
+
+                <button
+                  type="submit"
+                  className="ml-auto rounded-full bg-emerald-400 px-6 py-2.5 text-sm font-bold text-black transition hover:scale-[1.02]"
+                >
+                  Save Custom Quiz
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* 1v1 Battle Setup Modal */}
       {battleOpen && (
